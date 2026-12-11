@@ -1,0 +1,99 @@
+@import "tailwindcss";
+
+:root {
+  /* Corporate Navy */
+  --v5-navy: #12264A;
+  --v5-navy-cta: #19376D;
+
+  /* Royal Cobalt */
+  --v5-cobalt: #2155A4;
+  --v5-cobalt-tint: #EBF2FC;
+
+  /* Passnet Berry */
+  --v5-berry: #A83254;
+  --v5-berry-tint: #FDF0F4;
+  --v5-emblem-berry: #B83B5E;
+  --v5-emblem-cobalt: #2E65B7;
+
+  /* Ice Mist / Glacier */
+  --v5-canvas: #F4F7FB;
+  --v5-rail: #EDF2F8;
+
+  /* Emerald Teal */
+  --v5-emerald: #1B6B4F;
+  --v5-emerald-tint: #EAF6F1;
+
+  /* Warm Amber */
+  --v5-amber: #8E520E;
+  --v5-amber-tint: #FEF5E7;
+
+  /* Corporate Crimson */
+  --v5-crimson: #B4232C;
+  --v5-crimson-tint: #FDEEEF;
+
+  /* Neutrals & Borders */
+  --v5-surface: #FFFFFF;
+  --v5-text-secondary: #4E5D73;
+  --v5-border-hairline: #D7E0EC;
+  --v5-border-input: #7A8CA5;
+
+  /* Typography */
+  --v5-font-heading: "Bahnschrift", "Segoe UI", system-ui, sans-serif;
+  --v5-font-body: "Segoe UI", system-ui, sans-serif;
+  --v5-font-mono: "Consolas", ui-monospace, monospace;
+
+  /* Geometry */
+  --v5-radius-pill: 4px;
+  --v5-radius-control: 6px;
+  --v5-radius-card: 8px;
+}
+
+body {
+  background-color: var(--v5-canvas);
+  color: var(--v5-navy);
+  font-family: var(--v5-font-body);
+}
+
+h1,
+h2,
+h3,
+.font-heading {
+  font-family: var(--v5-font-heading);
+}
+
+code,
+pre,
+.font-mono {
+  font-family: var(--v5-font-mono);
+}
+
+.print-only {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 14mm;
+  }
+
+  body {
+    background-color: #FFFFFF !important;
+    color: #12264A !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-only {
+    display: block !important;
+  }
+
+  .print-break-inside-avoid {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
