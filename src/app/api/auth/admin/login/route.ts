@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   const email = parsed.data.email.toLowerCase();
   const password = parsed.data.password;
   const ip = extractClientIp(request);
-  const rateLimitKey = `${ip}:${email}`;
+  const rateLimitKey = `admin:${ip}:${email}`;
   const rate = checkRateLimit(rateLimitKey);
   if (!rate.allowed) {
     return rateLimitedResponse(rate.retryAfterSec);

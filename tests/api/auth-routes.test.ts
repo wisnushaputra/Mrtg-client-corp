@@ -98,11 +98,14 @@ describe("Auth API routes", () => {
       NODE_ENV: "test",
     };
 
-    resetRateLimit("203.0.113.10:pt-maju");
-    resetRateLimit("203.0.113.11:pt-maju");
-    resetRateLimit("203.0.113.10:noc@passnet.id");
-    resetRateLimit("unknown:pt-maju");
-    resetRateLimit("unknown:noc@passnet.id");
+    resetRateLimit("customer:203.0.113.10:pt-maju");
+    resetRateLimit("customer:10.0.0.1:pt-maju");
+    resetRateLimit("customer:203.0.113.11:pt-maju");
+    resetRateLimit("customer:203.0.113.55:pt-maju");
+    resetRateLimit("customer:unknown:pt-maju");
+    resetRateLimit("admin:203.0.113.10:noc@passnet.id");
+    resetRateLimit("admin:10.0.0.1:noc@passnet.id");
+    resetRateLimit("admin:unknown:noc@passnet.id");
 
     mockCookies.mockResolvedValue({
       get: vi.fn().mockReturnValue(undefined),
@@ -211,6 +214,109 @@ describe("Auth API routes", () => {
       expect(payload.error.code).toBe("RATE_LIMITED");
     });
 
+    it("prioritizes x-real-ip over spoofed x-forwarded-for for rate limiting", async () => {
+      mockCreateCactiClient.mockReturnValue({
+        login: vi.fn().mockResolvedValue({
+          status: "INVALID_CREDENTIALS",
+          message: "Bad credentials",
+        }),
+      });
+
+      for (let i = 0; i < 10; i += 1) {
+        const res = await customerLoginPost(
+          makeSameOriginPost(
+            "https://mrtg.passnet.id/api/auth/login",
+            { username: "pt-maju", password: "wrong" },
+            {
+              "x-real-ip": "203.0.113.55",
+              "x-forwarded-for": `198.51.100.${i + 1}`,
+            }
+          )
+        );
+        expect(res.status).toBe(401);
+      }
+
+      const blockedRes = await customerLoginPost(
+        makeSameOriginPost(
+          "https://mrtg.passnet.id/api/auth/login",
+          { username: "pt-maju", password: "wrong" },
+          {
+            "x-real-ip": "203.0.113.55",
+            "x-forwarded-for": "198.51.100.250",
+          }
+        )
+      );
+      expect(blockedRes.status).toBe(429);
+      expect((await blockedRes.json()).error.code).toBe("RATE_LIMITED");
+    });
+
+    it("resets rate limit counter after a successful customer login", async () => {
+      const loginMock = vi.fn().mockResolvedValue({
+        status: "INVALID_CREDENTIALS",
+        message: "Bad credentials",
+      });
+      const fetchAllowedGraphsMock = vi.fn().mockResolvedValue({
+        status: "OK",
+        graphs: [],
+      });
+      mockCreateCactiClient.mockReturnValue({
+        login: loginMock,
+        fetchAllowedGraphs: fetchAllowedGraphsMock,
+      });
+
+      for (let i = 0; i < 9; i += 1) {
+        const res = await customerLoginPost(
+          makeSameOriginPost(
+            "https://mrtg.passnet.id/api/auth/login",
+            { username: "pt-maju", password: "wrong" },
+            { "x-real-ip": "203.0.113.55" }
+          )
+        );
+        expect(res.status).toBe(401);
+      }
+
+      loginMock.mockResolvedValueOnce({
+        status: "OK",
+        cookieHeader: "Cacti=reset-ok",
+      });
+      mockSyncCustomerFromCacti.mockResolvedValueOnce({
+        customer: {
+          id: "cust_1",
+          cactiUsername: "pt-maju",
+          companyName: null,
+          picName: null,
+          picPhone: null,
+          isActive: true,
+        },
+        circuits: [],
+      });
+      mockCreateCustomerSession.mockResolvedValueOnce({
+        rawToken: "raw-reset-token",
+        session: { id: "sess_reset" },
+      });
+
+      const okRes = await customerLoginPost(
+        makeSameOriginPost(
+          "https://mrtg.passnet.id/api/auth/login",
+          { username: "pt-maju", password: "correct" },
+          { "x-real-ip": "203.0.113.55" }
+        )
+      );
+      expect(okRes.status).toBe(200);
+
+      // Subsequent failed attempts should start from 0 again (not immediately 429)
+      for (let i = 0; i < 5; i += 1) {
+        const res = await customerLoginPost(
+          makeSameOriginPost(
+            "https://mrtg.passnet.id/api/auth/login",
+            { username: "pt-maju", password: "wrong" },
+            { "x-real-ip": "203.0.113.55" }
+          )
+        );
+        expect(res.status).toBe(401);
+      }
+    });
+
     it("returns 401 INVALID_CREDENTIALS when Cacti rejects credentials", async () => {
       mockCreateCactiClient.mockReturnValue({
         login: vi.fn().mockResolvedValue({
@@ -233,6 +339,28 @@ describe("Auth API routes", () => {
       expect(payload.error.code).toBe("INVALID_CREDENTIALS");
       expect(JSON.stringify(payload)).not.toContain("10.10.10.20");
       expect(JSON.stringify(payload)).not.toContain("wrong-password");
+
+      mockCreateCactiClient.mockReturnValue({
+        login: vi.fn().mockResolvedValue({
+          status: "OK",
+          cookieHeader: "Cacti=expired-immediately",
+        }),
+        fetchAllowedGraphs: vi.fn().mockResolvedValue({
+          status: "SESSION_EXPIRED",
+        }),
+      });
+
+      const sessionExpiredRes = await customerLoginPost(
+        makeSameOriginPost(
+          "https://mrtg.passnet.id/api/auth/login",
+          { username: "pt-maju", password: "secret" },
+          { "x-real-ip": "203.0.113.11" }
+        )
+      );
+      expect(sessionExpiredRes.status).toBe(401);
+      expect((await sessionExpiredRes.json()).error.code).toBe(
+        "INVALID_CREDENTIALS"
+      );
     });
 
     it("returns 502 CACTI_UNAVAILABLE when Cacti is unreachable or rejects", async () => {
@@ -466,7 +594,7 @@ describe("Auth API routes", () => {
   });
 
   describe("POST /api/auth/admin/login", () => {
-    it("returns 400 VALIDATION_ERROR on invalid email or missing password", async () => {
+    it("returns 400 VALIDATION_ERROR on invalid email, missing password, or malformed JSON", async () => {
       const res = await adminLoginPost(
         makeSameOriginPost("https://mrtg.passnet.id/api/auth/admin/login", {
           email: "not-an-email",
@@ -475,6 +603,15 @@ describe("Auth API routes", () => {
       );
       expect(res.status).toBe(400);
       expect((await res.json()).error.code).toBe("VALIDATION_ERROR");
+
+      const badJsonRes = await adminLoginPost(
+        makeSameOriginPost(
+          "https://mrtg.passnet.id/api/auth/admin/login",
+          "{not-valid-json"
+        )
+      );
+      expect(badJsonRes.status).toBe(400);
+      expect((await badJsonRes.json()).error.code).toBe("VALIDATION_ERROR");
     });
 
     it("returns 401 INVALID_CREDENTIALS for missing, wrong password, or inactive admin", async () => {
@@ -635,7 +772,7 @@ describe("Auth API routes", () => {
       });
     });
 
-    it("clears cookie and returns loggedOut=true even when no session cookie is present", async () => {
+    it("clears cookie and returns loggedOut=true even when no session cookie is present or token is invalid", async () => {
       const res = await logoutPost(
         makeSameOriginPost("https://mrtg.passnet.id/api/auth/logout", {})
       );
@@ -645,6 +782,25 @@ describe("Auth API routes", () => {
       const setCookie = res.headers.get("set-cookie") ?? "";
       expect(setCookie).toContain("Max-Age=0");
       expect(await res.json()).toEqual({
+        ok: true,
+        data: { loggedOut: true },
+      });
+
+      mockCookies.mockResolvedValueOnce({
+        get: vi.fn((name: string) =>
+          name === SESSION_COOKIE_NAME ? { value: "stale-token" } : undefined
+        ),
+      });
+      mockGetSessionFromToken.mockResolvedValueOnce(null);
+
+      const staleRes = await logoutPost(
+        makeSameOriginPost("https://mrtg.passnet.id/api/auth/logout", {})
+      );
+      expect(staleRes.status).toBe(200);
+      expect(mockGetSessionFromToken).toHaveBeenCalledWith("stale-token");
+      expect(mockRevokeSessionById).not.toHaveBeenCalled();
+      expect(staleRes.headers.get("set-cookie") ?? "").toContain("Max-Age=0");
+      expect(await staleRes.json()).toEqual({
         ok: true,
         data: { loggedOut: true },
       });
@@ -688,6 +844,41 @@ describe("Auth API routes", () => {
       const inactiveRes = await meGet();
       expect(inactiveRes.status).toBe(401);
       expect((await inactiveRes.json()).error.code).toBe("UNAUTHORIZED");
+
+      mockCookies.mockResolvedValueOnce({
+        get: vi.fn().mockReturnValue({ value: "inactive-admin-token" }),
+      });
+      mockGetSessionFromToken.mockResolvedValueOnce({
+        id: "sess_admin_inactive",
+        role: "ADMIN",
+        adminUserId: "adm_inactive",
+        expiresAt: new Date("2026-12-12T00:00:00Z"),
+        adminUser: {
+          id: "adm_inactive",
+          email: "noc@passnet.id",
+          name: "NOC Admin",
+          isActive: false,
+        },
+      });
+
+      const inactiveAdminRes = await meGet();
+      expect(inactiveAdminRes.status).toBe(401);
+      expect((await inactiveAdminRes.json()).error.code).toBe("UNAUTHORIZED");
+
+      mockCookies.mockResolvedValueOnce({
+        get: vi.fn().mockReturnValue({ value: "null-admin-token" }),
+      });
+      mockGetSessionFromToken.mockResolvedValueOnce({
+        id: "sess_admin_null",
+        role: "ADMIN",
+        adminUserId: "adm_missing",
+        expiresAt: new Date("2026-12-12T00:00:00Z"),
+        adminUser: null,
+      });
+
+      const nullAdminRes = await meGet();
+      expect(nullAdminRes.status).toBe(401);
+      expect((await nullAdminRes.json()).error.code).toBe("UNAUTHORIZED");
     });
 
     it("returns customer summary without cactiCookie for CUSTOMER session", async () => {

@@ -3,17 +3,21 @@ import { SESSION_COOKIE_NAME } from "@/services/auth/session";
 import type { NextResponse } from "next/server";
 
 export function extractClientIp(request: Request): string {
-  const forwardedFor = request.headers.get("x-forwarded-for");
-  if (forwardedFor) {
-    const firstIp = forwardedFor.split(",")[0]?.trim();
-    if (firstIp) {
-      return firstIp;
-    }
-  }
-
   const realIp = request.headers.get("x-real-ip")?.trim();
   if (realIp) {
     return realIp;
+  }
+
+  const forwardedFor = request.headers.get("x-forwarded-for");
+  if (forwardedFor) {
+    const parts = forwardedFor
+      .split(",")
+      .map((part) => part.trim())
+      .filter(Boolean);
+    const rightmostIp = parts.at(-1);
+    if (rightmostIp) {
+      return rightmostIp;
+    }
   }
 
   return "unknown";
