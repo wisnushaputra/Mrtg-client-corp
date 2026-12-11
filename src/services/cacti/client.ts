@@ -30,6 +30,12 @@ const DEFAULT_CSV_WINDOW_SECONDS = 3_600;
 const MAX_REDIRECT_HOPS = 5;
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308]);
 const SESSION_EXPIRED_STATUS_CODES = new Set([301, 302, 401, 403]);
+const ALLOWED_RASTER_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
 
 const rraMapSchema = z.record(
   z.enum(["daily", "weekly", "30d"]),
@@ -516,8 +522,21 @@ export function createCactiClient(options: CactiClientOptions = {}): CactiClient
         if (!contentType.startsWith("image/")) {
           return { status: "SESSION_EXPIRED" };
         }
+        if (!ALLOWED_RASTER_IMAGE_TYPES.has(contentType)) {
+          return {
+            status: "UPSTREAM_UNAVAILABLE",
+            message: `Unsupported Cacti graph image content type: ${contentType}`,
+          };
+        }
 
         const data = new Uint8Array(await response.arrayBuffer());
+        if (data.byteLength === 0) {
+          return {
+            status: "UPSTREAM_UNAVAILABLE",
+            message: "Cacti graph_image.php returned an empty image payload",
+          };
+        }
+
         return {
           status: "OK",
           contentType,

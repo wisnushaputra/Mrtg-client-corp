@@ -297,6 +297,60 @@ async function assertMobileViewportClean(page: Page): Promise<void> {
   expect(layout.undersized).toEqual([]);
 }
 
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+function formatWibDatetimeLocal(utcMs: number): string {
+  const wib = new Date(utcMs + WIB_OFFSET_MS);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${wib.getUTCFullYear()}-${pad(wib.getUTCMonth() + 1)}-${pad(
+    wib.getUTCDate()
+  )}T${pad(wib.getUTCHours())}:${pad(wib.getUTCMinutes())}`;
+}
+
+function getPastWibMaintenanceWindow(now: Date = new Date()): {
+  startLocal: string;
+  endLocal: string;
+  expectedMinutes: number | null;
+} {
+  const nowMinuteUtcMs = Math.floor(now.getTime() / 60_000) * 60_000;
+  const nowWib = new Date(nowMinuteUtcMs + WIB_OFFSET_MS);
+  const wibMonthStartUtcMs =
+    Date.UTC(nowWib.getUTCFullYear(), nowWib.getUTCMonth(), 1, 0, 0, 0) -
+    WIB_OFFSET_MS;
+  const elapsedMs = nowMinuteUtcMs - wibMonthStartUtcMs;
+
+  if (elapsedMs >= 60 * 60_000) {
+    return {
+      startLocal: formatWibDatetimeLocal(nowMinuteUtcMs - 60 * 60_000),
+      endLocal: formatWibDatetimeLocal(nowMinuteUtcMs - 30 * 60_000),
+      expectedMinutes: 30,
+    };
+  }
+
+  if (elapsedMs >= 30 * 60_000) {
+    return {
+      startLocal: formatWibDatetimeLocal(wibMonthStartUtcMs),
+      endLocal: formatWibDatetimeLocal(wibMonthStartUtcMs + 30 * 60_000),
+      expectedMinutes: 30,
+    };
+  }
+
+  if (elapsedMs >= 2 * 60_000) {
+    const endUtcMs = nowMinuteUtcMs - 60_000;
+    return {
+      startLocal: formatWibDatetimeLocal(wibMonthStartUtcMs),
+      endLocal: formatWibDatetimeLocal(endUtcMs),
+      expectedMinutes: Math.round((endUtcMs - wibMonthStartUtcMs) / 60_000),
+    };
+  }
+
+  return {
+    startLocal: formatWibDatetimeLocal(wibMonthStartUtcMs),
+    endLocal: formatWibDatetimeLocal(wibMonthStartUtcMs + 60_000),
+    expectedMinutes: null,
+  };
+}
+
 function getCurrentWibMonth(): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Asia/Jakarta",
@@ -457,7 +511,10 @@ test.describe("Passnet Corporate MRTG & SLA Portal E2E + Antislop", () => {
     await assertNoEmDashes(customerPage);
 
     await customerPage.goto("/sla");
-    await expect(customerPage.locator("table").first()).toBeVisible();
+    await expect(
+      customerPage.getByRole("heading", { name: "Ringkasan SLA per Circuit" })
+    ).toBeVisible();
+    await expect(customerPage.locator("article").first()).toBeVisible();
     await assertMobileViewportClean(customerPage);
     await assertNoEmDashes(customerPage);
 
@@ -498,13 +555,8 @@ test.describe("Passnet Corporate MRTG & SLA Portal E2E + Antislop", () => {
       adminPage.getByRole("button", { name: "Hitung Kembali" }).first()
     ).toBeVisible();
 
-    const now = new Date();
-    const startLocal = `${now.getFullYear()}-${String(
-      now.getMonth() + 1
-    ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}T01:00`;
-    const endLocal = `${now.getFullYear()}-${String(
-      now.getMonth() + 1
-    ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}T01:30`;
+    const { startLocal, endLocal, expectedMinutes } =
+      getPastWibMaintenanceWindow();
 
     const circuitSelect = adminPage.locator("#manual-sla-circuit");
     const firstCircuitOption = circuitSelect.locator("option").nth(1);
@@ -521,7 +573,21 @@ test.describe("Passnet Corporate MRTG & SLA Portal E2E + Antislop", () => {
       .locator("#manual-sla-reason")
       .fill("E2E scheduled maintenance window");
     await adminPage.getByRole("button", { name: "Simpan Event SLA" }).click();
-    await expect(adminPage.getByText(/30(\.0+)? mnt/i).first()).toBeVisible();
+    if (expectedMinutes === 30) {
+      await expect(
+        adminPage.getByText(/30(\.0+)?\s*menit/i).first()
+      ).toBeVisible();
+    } else if (expectedMinutes !== null) {
+      await expect(
+        adminPage
+          .getByText(new RegExp(`${expectedMinutes}(\\.0+)?\\s*menit`, "i"))
+          .first()
+      ).toBeVisible();
+    } else {
+      await expect(
+        adminPage.getByText(/E2E scheduled maintenance window/i).first()
+      ).toBeVisible();
+    }
 
     await customerPage.goto("/sla");
     await expect(

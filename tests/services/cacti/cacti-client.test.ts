@@ -412,6 +412,112 @@ describe("Cacti 1.2.30 HTTP client", () => {
     });
   });
 
+  it("rejects image/svg+xml graph responses as UPSTREAM_UNAVAILABLE", async () => {
+    const svgPayload = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(svgPayload, {
+          status: 200,
+          headers: { "content-type": "image/svg+xml" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(svgPayload, {
+          status: 200,
+          headers: { "content-type": "image/svg+xml; charset=utf-8" },
+        })
+      );
+
+    const client = createCactiClient({
+      baseUrl: "http://10.10.10.20/cacti",
+      fetchFn: fetchMock,
+    });
+
+    const svgRes = await client.fetchGraphImage("Cacti=authed", 101, "daily");
+    expect(svgRes.status).toBe("UPSTREAM_UNAVAILABLE");
+
+    const svgCharsetRes = await client.fetchGraphImage("Cacti=authed", 101, "daily");
+    expect(svgCharsetRes.status).toBe("UPSTREAM_UNAVAILABLE");
+  });
+
+  it("rejects empty 0-byte image payloads as UPSTREAM_UNAVAILABLE", async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(
+      new Response(new Uint8Array(0), {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      })
+    );
+
+    const client = createCactiClient({
+      baseUrl: "http://10.10.10.20/cacti",
+      fetchFn: fetchMock,
+    });
+
+    const emptyRes = await client.fetchGraphImage("Cacti=authed", 101, "daily");
+    expect(emptyRes.status).toBe("UPSTREAM_UNAVAILABLE");
+  });
+
+  it("normalizes raster content-type parameters, accepts jpeg/gif/webp, and keeps application/json as SESSION_EXPIRED", async () => {
+    const sampleBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(sampleBytes, {
+          status: 200,
+          headers: { "content-type": "IMAGE/PNG; charset=binary" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(sampleBytes, {
+          status: 200,
+          headers: { "content-type": "image/jpeg" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(sampleBytes, {
+          status: 200,
+          headers: { "content-type": "image/gif" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(sampleBytes, {
+          status: 200,
+          headers: { "content-type": "image/webp" },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response('{"error":"session expired"}', {
+          status: 200,
+          headers: { "content-type": "application/json; charset=utf-8" },
+        })
+      );
+
+    const client = createCactiClient({
+      baseUrl: "http://10.10.10.20/cacti",
+      fetchFn: fetchMock,
+    });
+
+    const pngParamRes = await client.fetchGraphImage("Cacti=authed", 101, "daily");
+    expect(pngParamRes).toEqual({
+      status: "OK",
+      contentType: "image/png",
+      data: sampleBytes,
+    });
+
+    for (const expectedType of ["image/jpeg", "image/gif", "image/webp"]) {
+      const res = await client.fetchGraphImage("Cacti=authed", 101, "daily");
+      expect(res.status).toBe("OK");
+      if (res.status === "OK") {
+        expect(res.contentType).toBe(expectedType);
+      }
+    }
+
+    expect(await client.fetchGraphImage("Cacti=exp", 101, "daily")).toEqual({
+      status: "SESSION_EXPIRED",
+    });
+  });
+
   it("fetches and parses graph_xport.php CSV and treats HTML login or redirects as SESSION_EXPIRED", async () => {
     const fetchMock = vi
       .fn()

@@ -29,7 +29,7 @@ services:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://passnet:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-passnet_mrtg}?schema=public}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-passnet}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-passnet_mrtg}?schema=public}
       CACTI_BASE_URL: ${CACTI_BASE_URL:-http://10.10.10.20/cacti}
       SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:?Set 64-char hex SESSION_ENCRYPTION_KEY in .env}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
@@ -63,7 +63,7 @@ services:
       - path: .env
         required: false
     environment:
-      DATABASE_URL: ${DATABASE_URL:-postgresql://passnet:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-passnet_mrtg}?schema=public}
+      DATABASE_URL: ${DATABASE_URL:-postgresql://${POSTGRES_USER:-passnet}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-passnet_mrtg}?schema=public}
       CACTI_BASE_URL: ${CACTI_BASE_URL:-http://10.10.10.20/cacti}
       SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:?Set 64-char hex SESSION_ENCRYPTION_KEY in .env}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}

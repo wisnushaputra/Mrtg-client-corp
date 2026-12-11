@@ -10,6 +10,17 @@ import { createCactiClient } from "@/services/cacti/client";
 import { assertCustomerOwnsCircuit } from "@/services/customers/service";
 
 const rangeSchema = z.enum(["daily", "weekly", "30d"]);
+const ALLOWED_RASTER_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+function normalizeRasterImageType(rawContentType: string): string | null {
+  const normalized = rawContentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  return ALLOWED_RASTER_IMAGE_TYPES.has(normalized) ? normalized : null;
+}
 
 async function expiredCactiSessionResponse(sessionId: string) {
   await revokeSessionById(sessionId);
@@ -95,13 +106,25 @@ export async function GET(
     );
   }
 
+  const normalizedContentType = normalizeRasterImageType(
+    imageResult.contentType
+  );
+  if (!normalizedContentType || imageResult.data.byteLength === 0) {
+    return errorJson(
+      "CACTI_UNREACHABLE",
+      "Server monitoring Cacti mengembalikan format gambar tidak valid.",
+      502
+    );
+  }
+
   const bytes = Buffer.from(imageResult.data);
   return new NextResponse(bytes, {
     status: 200,
     headers: {
-      "Content-Type": imageResult.contentType || "image/png",
-      "Cache-Control": "private, max-age=60",
+      "Content-Type": normalizedContentType,
+      "Cache-Control": "private, no-store",
       "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox",
     },
   });
 }

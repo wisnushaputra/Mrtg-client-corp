@@ -397,7 +397,7 @@ describe("Customer Circuits & Graph Proxy API routes", () => {
       expect(fetchGraphImage).not.toHaveBeenCalled();
     });
 
-    it("streams binary PNG bytes with private Cache-Control when Cacti returns OK", async () => {
+    it("streams binary PNG bytes with private no-store cache and strict security headers when Cacti returns OK", async () => {
       const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
       const fetchGraphImage = vi.fn().mockResolvedValue({
         status: "OK",
@@ -418,7 +418,11 @@ describe("Customer Circuits & Graph Proxy API routes", () => {
 
       expect(res.status).toBe(200);
       expect(res.headers.get("content-type")).toBe("image/png");
-      expect(res.headers.get("cache-control")).toBe("private, max-age=60");
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; sandbox"
+      );
       expect(fetchGraphImage).toHaveBeenCalledWith(
         "Cacti=secret-cacti-cookie",
         512,
@@ -427,6 +431,76 @@ describe("Customer Circuits & Graph Proxy API routes", () => {
 
       const bodyBytes = new Uint8Array(await res.arrayBuffer());
       expect(bodyBytes).toEqual(pngBytes);
+    });
+
+    it("normalizes parameterized raster Content-Type and sets Content-Security-Policy on 200", async () => {
+      const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+      const fetchGraphImage = vi.fn().mockResolvedValue({
+        status: "OK",
+        contentType: "IMAGE/PNG; charset=binary",
+        data: pngBytes,
+      });
+
+      mockRequireCustomerSession.mockResolvedValueOnce(makeCustomerAuth());
+      mockAssertCustomerOwnsCircuit.mockResolvedValueOnce(makeSerializedCircuit());
+      mockCreateCactiClient.mockReturnValue({ fetchGraphImage });
+
+      const res = await graphProxyGet(
+        new Request("https://mrtg.passnet.id/api/graphs/cir_1?range=daily"),
+        { params: Promise.resolve({ circuitId: "cir_1" }) }
+      );
+
+      expect(res.status).toBe(200);
+      expect(res.headers.get("content-type")).toBe("image/png");
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(res.headers.get("content-security-policy")).toBe(
+        "default-src 'none'; sandbox"
+      );
+    });
+
+    it("returns 502 CACTI_UNREACHABLE when client returns image/svg+xml", async () => {
+      const fetchGraphImage = vi.fn().mockResolvedValue({
+        status: "OK",
+        contentType: "image/svg+xml",
+        data: new Uint8Array([0x3c, 0x73, 0x76, 0x67, 0x3e]),
+      });
+
+      mockRequireCustomerSession.mockResolvedValueOnce(makeCustomerAuth());
+      mockAssertCustomerOwnsCircuit.mockResolvedValueOnce(makeSerializedCircuit());
+      mockCreateCactiClient.mockReturnValue({ fetchGraphImage });
+
+      const res = await graphProxyGet(
+        new Request("https://mrtg.passnet.id/api/graphs/cir_1?range=daily"),
+        { params: Promise.resolve({ circuitId: "cir_1" }) }
+      );
+
+      expect(res.status).toBe(502);
+      const body = await res.json();
+      expect(body.ok).toBe(false);
+      expect(body.error.code).toBe("CACTI_UNREACHABLE");
+    });
+
+    it("returns 502 CACTI_UNREACHABLE when client returns an empty 0-byte image payload", async () => {
+      const fetchGraphImage = vi.fn().mockResolvedValue({
+        status: "OK",
+        contentType: "image/png",
+        data: new Uint8Array(0),
+      });
+
+      mockRequireCustomerSession.mockResolvedValueOnce(makeCustomerAuth());
+      mockAssertCustomerOwnsCircuit.mockResolvedValueOnce(makeSerializedCircuit());
+      mockCreateCactiClient.mockReturnValue({ fetchGraphImage });
+
+      const res = await graphProxyGet(
+        new Request("https://mrtg.passnet.id/api/graphs/cir_1?range=daily"),
+        { params: Promise.resolve({ circuitId: "cir_1" }) }
+      );
+
+      expect(res.status).toBe(502);
+      const body = await res.json();
+      expect(body.ok).toBe(false);
+      expect(body.error.code).toBe("CACTI_UNREACHABLE");
     });
 
     it("revokes DB session, clears cookie, and returns 401 CACTI_SESSION_EXPIRED when upstream returns SESSION_EXPIRED", async () => {
