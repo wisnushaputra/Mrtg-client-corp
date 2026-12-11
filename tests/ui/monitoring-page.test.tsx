@@ -273,8 +273,9 @@ describe("Task 15: Customer MRTG Monitoring, Link Down Banner & Mobile Reflow UI
     expect(ticketCta).toHaveAttribute("href", "/tickets?circuitId=cir-2");
     expect(ticketCta.className).toContain("min-h-11");
 
-    const contextTicketBtn = screen.getByRole("link", { name: /\+ Buat Tiket Kendala/i });
+    const contextTicketBtn = screen.getByRole("link", { name: /Buat Tiket Kendala/i });
     expect(contextTicketBtn).toHaveAttribute("href", "/tickets?circuitId=cir-2");
+    expect(contextTicketBtn).not.toHaveTextContent(/\+/);
     expect(contextTicketBtn.className).toContain("min-h-11");
 
     const mobileSelect = screen.getByLabelText(/Ganti Link/i);
@@ -383,6 +384,177 @@ describe("Task 15: Customer MRTG Monitoring, Link Down Banner & Mobile Reflow UI
       "href",
       "/login"
     );
+  });
+
+  it("renders Sesi Cacti Berakhir and /login link (not Kosong) when GET /api/circuits returns 401", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.startsWith("/api/circuits")) {
+          return {
+            ok: false,
+            status: 401,
+            json: async () => ({
+              ok: false,
+              error: {
+                code: "UNAUTHORIZED",
+                message: "Silakan masuk terlebih dahulu.",
+              },
+            }),
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ ok: true, data: [] }),
+        };
+      })
+    );
+
+    render(<MonitoringDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Sesi Cacti Berakhir/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Belum ada link Cacti terpasang/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Masuk Kembali/i })).toHaveAttribute(
+      "href",
+      "/login"
+    );
+  });
+
+  it("ignores stale handleImageError probe after switching range and aborts in-flight probe", async () => {
+    let rejectOrResolveProbe: ((val: unknown) => void) | null = null;
+    let capturedSignal: AbortSignal | undefined;
+
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.startsWith("/api/circuits")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, data: MOCK_CIRCUITS }),
+          };
+        }
+        if (url.startsWith("/api/alerts")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, data: [] }),
+          };
+        }
+        if (url.startsWith("/api/graphs/")) {
+          capturedSignal = init?.signal ?? undefined;
+          return new Promise((resolve) => {
+            rejectOrResolveProbe = resolve;
+          });
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      }
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<MonitoringDashboard />);
+
+    const dailyImg = await screen.findByAltText(/Grafik MRTG Main Fiber 1Gbps/i);
+    fireEvent.error(dailyImg);
+
+    await waitFor(() => {
+      expect(rejectOrResolveProbe).not.toBeNull();
+    });
+
+    const rangeGroup = screen.getByRole("group", {
+      name: /Rentang Waktu Grafik/i,
+    });
+    fireEvent.click(
+      within(rangeGroup).getByRole("button", { name: /Per Minggu \(7 Hari\)/i })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByAltText(/Grafik MRTG Main Fiber 1Gbps/i)
+      ).toHaveAttribute("src", "/api/graphs/cir-1?range=weekly");
+    });
+
+    expect(capturedSignal?.aborted).toBe(true);
+
+    rejectOrResolveProbe!({
+      ok: false,
+      status: 502,
+      json: async () => ({
+        ok: false,
+        error: {
+          code: "CACTI_UNREACHABLE",
+          message: "Server monitoring Cacti tidak dapat dihubungi.",
+        },
+      }),
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/Gagal Muat/i)).not.toBeInTheDocument();
+    });
+    const weeklyImg = screen.getByAltText(/Grafik MRTG Main Fiber 1Gbps/i);
+    expect(weeklyImg).toHaveAttribute("src", "/api/graphs/cir-1?range=weekly");
+  });
+
+  it("renders Gagal Muat when GET /api/circuits returns 500 and recovers on Muat Ulang retry", async () => {
+    let circuitsAttempts = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.startsWith("/api/circuits")) {
+          circuitsAttempts += 1;
+          if (circuitsAttempts === 1) {
+            return {
+              ok: false,
+              status: 500,
+              json: async () => ({
+                ok: false,
+                error: {
+                  code: "INTERNAL_ERROR",
+                  message: "Gagal memuat daftar circuit dari server.",
+                },
+              }),
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, data: MOCK_CIRCUITS }),
+          };
+        }
+        if (url.startsWith("/api/alerts")) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, data: [] }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({}) };
+      })
+    );
+
+    render(<MonitoringDashboard />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/Gagal Muat/i)).toBeInTheDocument();
+    });
+
+    const alertBox = screen.getByRole("alert");
+    const retryBtn = within(alertBox).getByRole("button", {
+      name: /Muat Ulang/i,
+    });
+    expect(retryBtn.className).toContain("min-h-11");
+    fireEvent.click(retryBtn);
+
+    const recoveredImg = await screen.findByAltText(
+      /Grafik MRTG Main Fiber 1Gbps/i
+    );
+    expect(recoveredImg).toHaveAttribute("src", "/api/graphs/cir-1?range=daily");
+    expect(circuitsAttempts).toBe(2);
   });
 
   it("handles server page auth redirects for /monitoring and /", async () => {

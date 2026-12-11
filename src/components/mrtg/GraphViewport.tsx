@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertCircle, Phone, RefreshCw, Unplug } from "lucide-react";
 import {
@@ -45,8 +45,15 @@ export function GraphViewport({
   const imgSrc = circuit
     ? buildGraphImageUrl(circuit.id, range, cacheBust)
     : null;
+  const activeImgSrcRef = useRef<string | null>(imgSrc);
+  const probeControllerRef = useRef<AbortController | null>(null);
+  activeImgSrcRef.current = imgSrc;
 
   useEffect(() => {
+    activeImgSrcRef.current = imgSrc;
+    probeControllerRef.current?.abort();
+    probeControllerRef.current = null;
+
     if (sessionExpired) {
       setLoadState("session_expired");
       return;
@@ -54,16 +61,35 @@ export function GraphViewport({
     if (imgSrc) {
       setLoadState("loading");
     }
+
+    return () => {
+      probeControllerRef.current?.abort();
+      probeControllerRef.current = null;
+    };
   }, [imgSrc, sessionExpired]);
 
   async function handleImageError() {
-    if (!imgSrc) {
+    const probeSrc = imgSrc;
+    if (!probeSrc) {
       setLoadState("error");
       return;
     }
+
+    probeControllerRef.current?.abort();
+    const controller = new AbortController();
+    probeControllerRef.current = controller;
+
     try {
-      const response = await fetch(imgSrc);
+      const response = await fetch(probeSrc, { signal: controller.signal });
+      if (controller.signal.aborted || activeImgSrcRef.current !== probeSrc) {
+        return;
+      }
+
       const payload = await response.json().catch(() => null);
+      if (controller.signal.aborted || activeImgSrcRef.current !== probeSrc) {
+        return;
+      }
+
       const parsedError = apiErrorEnvelopeSchema.safeParse(payload);
       const code = parsedError.success ? parsedError.data.error.code : undefined;
 
@@ -76,11 +102,24 @@ export function GraphViewport({
         onSessionExpired?.();
         return;
       }
-    } catch {
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        activeImgSrcRef.current !== probeSrc ||
+        (error instanceof DOMException && error.name === "AbortError")
+      ) {
+        return;
+      }
       // Network error while probing image status; fall back to recoverable Gagal Muat UI.
+    }
+
+    if (controller.signal.aborted || activeImgSrcRef.current !== probeSrc) {
+      return;
     }
     setLoadState("error");
   }
+
+  const isSessionExpired = sessionExpired || loadState === "session_expired";
 
   const activeRangeOption =
     GRAPH_RANGE_OPTIONS.find((item) => item.value === range) ??
@@ -145,7 +184,7 @@ export function GraphViewport({
                 key={option.value}
                 type="button"
                 aria-pressed={isSelected}
-                disabled={!circuit || circuitsLoading}
+                disabled={!circuit || circuitsLoading || isSessionExpired}
                 onClick={() => onRangeChange(option.value)}
                 className={`inline-flex min-h-11 items-center justify-center rounded-[6px] border px-3.5 py-2 text-[14px] transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
                   isSelected
@@ -174,6 +213,31 @@ export function GraphViewport({
             <p className="text-[14px] font-semibold text-[#12264A]">
               Memuat daftar circuit dan grafik MRTG...
             </p>
+          </div>
+        ) : isSessionExpired ? (
+          <div
+            role="alert"
+            className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-[6px] border border-[#B4232C] bg-[#FDEEEF] p-6 text-center"
+          >
+            <AlertCircle
+              className="h-7 w-7 text-[#B4232C]"
+              aria-hidden="true"
+            />
+            <div className="max-w-md space-y-1">
+              <p className="font-heading text-[18px] font-bold text-[#12264A]">
+                Sesi Cacti Berakhir
+              </p>
+              <p className="text-[14px] text-[#4E5D73]">
+                Sesi Cacti Anda telah kedaluwarsa. Silakan masuk kembali untuk
+                melanjutkan pemantauan grafik.
+              </p>
+            </div>
+            <Link
+              href="/login"
+              className="inline-flex min-h-11 items-center justify-center rounded-[6px] bg-[#19376D] px-5 py-2 text-[14px] font-semibold text-white hover:bg-[#12264A]"
+            >
+              Masuk Kembali
+            </Link>
           </div>
         ) : circuitsError ? (
           <div
@@ -218,31 +282,6 @@ export function GraphViewport({
               <Phone className="h-4 w-4" aria-hidden="true" />
               <span>+62 813-2442-2005</span>
             </a>
-          </div>
-        ) : loadState === "session_expired" ? (
-          <div
-            role="alert"
-            className="flex min-h-[260px] flex-col items-center justify-center gap-3 rounded-[6px] border border-[#B4232C] bg-[#FDEEEF] p-6 text-center"
-          >
-            <AlertCircle
-              className="h-7 w-7 text-[#B4232C]"
-              aria-hidden="true"
-            />
-            <div className="max-w-md space-y-1">
-              <p className="font-heading text-[18px] font-bold text-[#12264A]">
-                Sesi Cacti Berakhir
-              </p>
-              <p className="text-[14px] text-[#4E5D73]">
-                Sesi Cacti Anda telah kedaluwarsa. Silakan masuk kembali untuk
-                melanjutkan pemantauan grafik.
-              </p>
-            </div>
-            <Link
-              href="/login"
-              className="inline-flex min-h-11 items-center justify-center rounded-[6px] bg-[#19376D] px-5 py-2 text-[14px] font-semibold text-white hover:bg-[#12264A]"
-            >
-              Masuk Kembali
-            </Link>
           </div>
         ) : loadState === "error" ? (
           <div
