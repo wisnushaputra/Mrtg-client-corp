@@ -481,6 +481,14 @@ export function CircuitInspectorRail({
     text: string;
   } | null>(null);
 
+  useEffect(() => {
+    setGraphId("");
+    setRawTitle("");
+    setManualAlias("");
+    setManualSla("99.50");
+    setAddNotice(null);
+  }, [customer?.id]);
+
   async function handleAddManualCircuit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!customer) {

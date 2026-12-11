@@ -18,6 +18,7 @@ import AdminPage from "@/app/admin/page";
 
 const pushMock = vi.fn();
 const refreshMock = vi.fn();
+const replaceMock = vi.fn();
 const redirectMock = vi.fn((url: string) => {
   throw new Error(`NEXT_REDIRECT:${url}`);
 });
@@ -28,7 +29,7 @@ vi.mock("next/navigation", () => ({
   useRouter: () => ({
     push: pushMock,
     refresh: refreshMock,
-    replace: vi.fn(),
+    replace: replaceMock,
   }),
   usePathname: () => "/admin",
   useSearchParams: () => new URLSearchParams(),
@@ -848,10 +849,142 @@ describe("Admin NOC Workbench & SLA UI (/admin)", () => {
     await waitFor(() => {
       expect(screen.getByRole("link", { name: /Unduh CSV SLA/i })).toBeInTheDocument();
     });
+    expect(replaceMock).toHaveBeenCalledWith("/admin?tab=sla", { scroll: false });
 
     fireEvent.click(screen.getByRole("tab", { name: /Antrean Tiket/i }));
     await waitFor(() => {
       expect(screen.getByText("TKT-0001")).toBeInTheDocument();
     });
+    expect(replaceMock).toHaveBeenCalledWith("/admin?tab=tickets", {
+      scroll: false,
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Customer & Cacti/i }));
+    await waitFor(() => {
+      expect(screen.getAllByText(/PT Maju Jaya/i).length).toBeGreaterThanOrEqual(1);
+    });
+    expect(replaceMock).toHaveBeenCalledWith("/admin", { scroll: false });
+  });
+
+  it("supports inline customer profile edit (desktop and mobile) and active status toggle via PATCH /api/admin/customers/[id]", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url === "/api/admin/customers/cust-1" && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            data: {
+              id: "cust-1",
+              cactiUsername: "pt-maju",
+              companyName:
+                "companyName" in body ? body.companyName : "PT Maju Jaya",
+              picName: "picName" in body ? body.picName : "Budi Santoso",
+              picPhone: "picPhone" in body ? body.picPhone : "081234567890",
+              isActive: "isActive" in body ? body.isActive : true,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(JSON.stringify({ ok: false }), { status: 404 });
+    });
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    const onCustomerUpdated = vi.fn();
+    const { container } = render(
+      <CustomerTable
+        customers={MOCK_CUSTOMERS}
+        selectedCustomerId="cust-1"
+        searchQuery=""
+        loading={false}
+        errorMessage={null}
+        onSearchChange={vi.fn()}
+        onSelectCustomer={vi.fn()}
+        onCustomerUpdated={onCustomerUpdated}
+        onRetry={vi.fn()}
+        onSessionExpired={vi.fn()}
+      />
+    );
+
+    const editButtons = screen.getAllByRole("button", {
+      name: /Edit profil pt-maju/i,
+    });
+    // Both desktop table row and mobile card expose Edit profil button
+    expect(editButtons.length).toBe(2);
+
+    // Click mobile card edit button (second button)
+    fireEvent.click(editButtons[1]);
+
+    const companyInput = screen.getByLabelText("Nama Perusahaan");
+    const picNameInput = screen.getByLabelText("Nama PIC");
+    const picPhoneInput = screen.getByLabelText("Nomor HP PIC");
+
+    fireEvent.change(companyInput, { target: { value: "PT Maju Sejahtera" } });
+    fireEvent.change(picNameInput, { target: { value: "Agus Pratama" } });
+    fireEvent.change(picPhoneInput, { target: { value: "081122334455" } });
+    fireEvent.click(screen.getByRole("button", { name: /Simpan Profil/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/admin/customers/cust-1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({
+            companyName: "PT Maju Sejahtera",
+            picName: "Agus Pratama",
+            picPhone: "081122334455",
+          }),
+        })
+      );
+    });
+
+    expect(onCustomerUpdated).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: "cust-1",
+        companyName: "PT Maju Sejahtera",
+        picName: "Agus Pratama",
+        picPhone: "081122334455",
+      })
+    );
+
+    const toggleBtn = screen.getAllByRole("button", {
+      name: /Nonaktifkan pt-maju/i,
+    })[0];
+    fireEvent.click(toggleBtn);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/admin/customers/cust-1",
+        expect.objectContaining({
+          method: "PATCH",
+          body: JSON.stringify({ isActive: false }),
+        })
+      );
+    });
+
+    expect(container.innerHTML).not.toContain("\u2014");
+  });
+
+  it("shows explicit Sesi Admin Berakhir state when AdminWorkbench receives 401", async () => {
+    globalThis.fetch = vi.fn(async () => {
+      return new Response(
+        JSON.stringify({
+          ok: false,
+          error: { code: "UNAUTHORIZED", message: "Sesi berakhir." },
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } }
+      );
+    }) as unknown as typeof fetch;
+
+    const { container } = render(<AdminWorkbench initialTab="customers" />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Sesi Admin Berakhir")).toBeInTheDocument();
+    });
+
+    const loginLink = screen.getByRole("link", { name: /Masuk Admin Kembali/i });
+    expect(loginLink).toHaveAttribute("href", "/admin/login");
+    expect(container.innerHTML).not.toContain("\u2014");
   });
 });

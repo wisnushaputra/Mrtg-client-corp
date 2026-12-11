@@ -22,6 +22,81 @@ export interface CustomerTableProps {
   onSessionExpired: () => void;
 }
 
+function CustomerProfileEditor({
+  companyDraft,
+  picNameDraft,
+  picPhoneDraft,
+  isSaving,
+  touchFriendly = false,
+  onCompanyChange,
+  onPicNameChange,
+  onPicPhoneChange,
+  onSave,
+  onCancel,
+}: {
+  companyDraft: string;
+  picNameDraft: string;
+  picPhoneDraft: string;
+  isSaving: boolean;
+  touchFriendly?: boolean;
+  onCompanyChange: (value: string) => void;
+  onPicNameChange: (value: string) => void;
+  onPicPhoneChange: (value: string) => void;
+  onSave: () => void;
+  onCancel: () => void;
+}) {
+  const inputHeightClass = touchFriendly ? "min-h-11 py-2" : "py-1.5";
+  const btnHeightClass = touchFriendly ? "min-h-11 px-3.5 py-2" : "px-3 py-1.5";
+
+  return (
+    <div className="space-y-2">
+      <input
+        type="text"
+        value={companyDraft}
+        onChange={(e) => onCompanyChange(e.target.value)}
+        placeholder="Nama Perusahaan"
+        aria-label="Nama Perusahaan"
+        className={`w-full rounded-[6px] border border-[#7A8CA5] bg-white px-2.5 text-[13px] text-[#12264A] ${inputHeightClass}`}
+      />
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        <input
+          type="text"
+          value={picNameDraft}
+          onChange={(e) => onPicNameChange(e.target.value)}
+          placeholder="Nama PIC"
+          aria-label="Nama PIC"
+          className={`w-full rounded-[6px] border border-[#7A8CA5] bg-white px-2.5 text-[13px] text-[#12264A] ${inputHeightClass}`}
+        />
+        <input
+          type="text"
+          value={picPhoneDraft}
+          onChange={(e) => onPicPhoneChange(e.target.value)}
+          placeholder="Nomor HP PIC"
+          aria-label="Nomor HP PIC"
+          className={`w-full rounded-[6px] border border-[#7A8CA5] bg-white px-2.5 text-[13px] text-[#12264A] ${inputHeightClass}`}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          disabled={isSaving}
+          onClick={onSave}
+          className={`rounded-[6px] bg-[#19376D] text-[12px] font-semibold text-white hover:bg-[#12264A] disabled:opacity-60 ${btnHeightClass}`}
+        >
+          {isSaving ? "Menyimpan..." : "Simpan Profil"}
+        </button>
+        <button
+          type="button"
+          onClick={onCancel}
+          className={`rounded-[6px] border border-[#D7E0EC] bg-white text-[12px] font-semibold text-[#4E5D73] ${btnHeightClass}`}
+        >
+          Batal
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function CustomerTable({
   customers,
   selectedCustomerId,
@@ -34,7 +109,10 @@ export function CustomerTable({
   onRetry,
   onSessionExpired,
 }: CustomerTableProps) {
-  const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
+  const [editingTarget, setEditingTarget] = useState<{
+    id: string;
+    surface: "desktop" | "mobile";
+  } | null>(null);
   const [companyDraft, setCompanyDraft] = useState("");
   const [picNameDraft, setPicNameDraft] = useState("");
   const [picPhoneDraft, setPicPhoneDraft] = useState("");
@@ -56,9 +134,12 @@ export function CustomerTable({
       })
     : customers;
 
-  function beginEditCustomer(customer: AdminCustomerDto) {
+  function beginEditCustomer(
+    customer: AdminCustomerDto,
+    surface: "desktop" | "mobile"
+  ) {
     setMutationError(null);
-    setEditingCustomerId(customer.id);
+    setEditingTarget({ id: customer.id, surface });
     setCompanyDraft(customer.companyName ?? "");
     setPicNameDraft(customer.picName ?? "");
     setPicPhoneDraft(customer.picPhone ?? "");
@@ -110,7 +191,7 @@ export function CustomerTable({
         picPhone: parsed.data.data.picPhone,
         isActive: parsed.data.data.isActive,
       });
-      setEditingCustomerId(null);
+      setEditingTarget(null);
     } catch {
       setMutationError("Tidak dapat terhubung ke server saat menyimpan customer.");
     } finally {
@@ -228,7 +309,9 @@ export function CustomerTable({
               <tbody className="divide-y divide-[#E4EBF4]">
                 {filteredCustomers.map((customer) => {
                   const isSelected = customer.id === selectedCustomerId;
-                  const isEditing = editingCustomerId === customer.id;
+                  const isEditing =
+                    editingTarget?.id === customer.id &&
+                    editingTarget.surface === "desktop";
                   const isSaving = savingCustomerId === customer.id;
                   const downCount = customer.circuits.filter(
                     (c) => c.threshold?.currentState === "DOWN"
@@ -254,57 +337,23 @@ export function CustomerTable({
 
                       <td className="px-4 py-3.5 align-top">
                         {isEditing ? (
-                          <div className="space-y-2">
-                            <input
-                              type="text"
-                              value={companyDraft}
-                              onChange={(e) => setCompanyDraft(e.target.value)}
-                              placeholder="Nama Perusahaan"
-                              aria-label="Nama Perusahaan"
-                              className="w-full rounded-[6px] border border-[#7A8CA5] bg-white px-2.5 py-1.5 text-[13px] text-[#12264A]"
-                            />
-                            <div className="grid grid-cols-2 gap-2">
-                              <input
-                                type="text"
-                                value={picNameDraft}
-                                onChange={(e) => setPicNameDraft(e.target.value)}
-                                placeholder="Nama PIC"
-                                aria-label="Nama PIC"
-                                className="w-full rounded-[6px] border border-[#7A8CA5] bg-white px-2.5 py-1.5 text-[13px] text-[#12264A]"
-                              />
-                              <input
-                                type="text"
-                                value={picPhoneDraft}
-                                onChange={(e) => setPicPhoneDraft(e.target.value)}
-                                placeholder="Nomor HP PIC"
-                                aria-label="Nomor HP PIC"
-                                className="w-full rounded-[6px] border border-[#7A8CA5] bg-white px-2.5 py-1.5 text-[13px] text-[#12264A]"
-                              />
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                disabled={isSaving}
-                                onClick={() =>
-                                  patchCustomer(customer, {
-                                    companyName: companyDraft.trim() || null,
-                                    picName: picNameDraft.trim() || null,
-                                    picPhone: picPhoneDraft.trim() || null,
-                                  })
-                                }
-                                className="rounded-[6px] bg-[#19376D] px-3 py-1.5 text-[12px] font-semibold text-white hover:bg-[#12264A] disabled:opacity-60"
-                              >
-                                {isSaving ? "Menyimpan..." : "Simpan Profil"}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setEditingCustomerId(null)}
-                                className="rounded-[6px] border border-[#D7E0EC] bg-white px-3 py-1.5 text-[12px] font-semibold text-[#4E5D73]"
-                              >
-                                Batal
-                              </button>
-                            </div>
-                          </div>
+                          <CustomerProfileEditor
+                            companyDraft={companyDraft}
+                            picNameDraft={picNameDraft}
+                            picPhoneDraft={picPhoneDraft}
+                            isSaving={isSaving}
+                            onCompanyChange={setCompanyDraft}
+                            onPicNameChange={setPicNameDraft}
+                            onPicPhoneChange={setPicPhoneDraft}
+                            onSave={() =>
+                              patchCustomer(customer, {
+                                companyName: companyDraft.trim() || null,
+                                picName: picNameDraft.trim() || null,
+                                picPhone: picPhoneDraft.trim() || null,
+                              })
+                            }
+                            onCancel={() => setEditingTarget(null)}
+                          />
                         ) : (
                           <div>
                             <p className="font-semibold text-[#12264A]">
@@ -360,7 +409,9 @@ export function CustomerTable({
                           {!isEditing ? (
                             <button
                               type="button"
-                              onClick={() => beginEditCustomer(customer)}
+                              onClick={() =>
+                                beginEditCustomer(customer, "desktop")
+                              }
                               aria-label={`Edit profil ${customer.cactiUsername}`}
                               className="inline-flex items-center gap-1 rounded-[6px] border border-[#D7E0EC] bg-white px-2.5 py-1.5 text-[12px] font-semibold text-[#12264A] hover:bg-[#EDF2F8]"
                             >
@@ -412,6 +463,11 @@ export function CustomerTable({
           <div className="divide-y divide-[#E4EBF4] md:hidden">
             {filteredCustomers.map((customer) => {
               const isSelected = customer.id === selectedCustomerId;
+              const isEditingMobile =
+                editingTarget?.id === customer.id &&
+                editingTarget.surface === "mobile";
+              const isSaving = savingCustomerId === customer.id;
+
               return (
                 <article
                   key={customer.id}
@@ -428,6 +484,10 @@ export function CustomerTable({
                         {resolveAdminCustomerName(customer)}
                       </h3>
                       <p className="text-[12px] text-[#4E5D73]">
+                        {customer.picName || "PIC belum diisi"}
+                        {customer.picPhone ? ` (${customer.picPhone})` : ""}
+                      </p>
+                      <p className="text-[12px] text-[#4E5D73]">
                         {customer.circuits.length} circuit |{" "}
                         {customer._count.tickets} tiket
                       </p>
@@ -443,6 +503,27 @@ export function CustomerTable({
                     </span>
                   </div>
 
+                  {isEditingMobile ? (
+                    <CustomerProfileEditor
+                      companyDraft={companyDraft}
+                      picNameDraft={picNameDraft}
+                      picPhoneDraft={picPhoneDraft}
+                      isSaving={isSaving}
+                      touchFriendly
+                      onCompanyChange={setCompanyDraft}
+                      onPicNameChange={setPicNameDraft}
+                      onPicPhoneChange={setPicPhoneDraft}
+                      onSave={() =>
+                        patchCustomer(customer, {
+                          companyName: companyDraft.trim() || null,
+                          picName: picNameDraft.trim() || null,
+                          picPhone: picPhoneDraft.trim() || null,
+                        })
+                      }
+                      onCancel={() => setEditingTarget(null)}
+                    />
+                  ) : null}
+
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -455,11 +536,27 @@ export function CustomerTable({
                     >
                       Kelola Circuit
                     </button>
+                    {!isEditingMobile ? (
+                      <button
+                        type="button"
+                        onClick={() => beginEditCustomer(customer, "mobile")}
+                        aria-label={`Edit profil ${customer.cactiUsername}`}
+                        className="inline-flex min-h-11 items-center justify-center gap-1 rounded-[6px] border border-[#D7E0EC] bg-white px-3 py-2 text-[14px] font-semibold text-[#12264A] hover:bg-[#EDF2F8]"
+                      >
+                        <Pencil className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        <span>Edit</span>
+                      </button>
+                    ) : null}
                     <button
                       type="button"
-                      disabled={savingCustomerId === customer.id}
+                      disabled={isSaving}
                       onClick={() =>
                         patchCustomer(customer, { isActive: !customer.isActive })
+                      }
+                      aria-label={
+                        customer.isActive
+                          ? `Nonaktifkan ${customer.cactiUsername}`
+                          : `Aktifkan ${customer.cactiUsername}`
                       }
                       className="min-h-11 rounded-[6px] border border-[#D7E0EC] bg-white px-3 py-2 text-[14px] font-semibold text-[#4E5D73]"
                     >

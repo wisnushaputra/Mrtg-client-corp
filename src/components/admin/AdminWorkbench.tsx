@@ -9,7 +9,7 @@ import {
   useState,
 } from "react";
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { FileBarChart2, Ticket, Users } from "lucide-react";
 import { ActiveAlertsPanel } from "./ActiveAlertsPanel";
 import { AdminSlaPanel } from "./AdminSlaPanel";
@@ -74,6 +74,7 @@ function AdminTabQuerySync({
 export function AdminWorkbench({
   initialTab = "customers",
 }: AdminWorkbenchProps) {
+  const router = useRouter();
   const [activeTab, setActiveTab] = useState<AdminTabKey>(initialTab);
   const [sessionExpired, setSessionExpired] = useState<boolean>(false);
 
@@ -100,6 +101,16 @@ export function AdminWorkbench({
   const handleTabFromUrl = useCallback((tab: AdminTabKey) => {
     setActiveTab(tab);
   }, []);
+
+  const selectTab = useCallback(
+    (key: AdminTabKey) => {
+      setActiveTab(key);
+      router.replace(key === "customers" ? "/admin" : `/admin?tab=${key}`, {
+        scroll: false,
+      });
+    },
+    [router]
+  );
 
   const loadCustomers = useCallback(
     async (signal?: AbortSignal) => {
@@ -328,7 +339,7 @@ export function AdminWorkbench({
                 type="button"
                 role="tab"
                 aria-selected={isSelected}
-                onClick={() => setActiveTab(tab.key)}
+                onClick={() => selectTab(tab.key)}
                 className={`inline-flex min-h-11 items-center gap-2 border-b-2 px-3.5 py-2 text-[14px] transition-colors ${
                   isSelected
                     ? "border-[#2155A4] font-semibold text-[#12264A]"

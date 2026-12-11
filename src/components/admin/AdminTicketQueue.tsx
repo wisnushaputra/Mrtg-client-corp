@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { MessageSquareText, RefreshCw, Send, Ticket } from "lucide-react";
 import { z } from "zod";
 import {
@@ -57,6 +57,10 @@ function AdminTicketCard({
   const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(
     null
   );
+
+  useEffect(() => {
+    setStatusValue(ticket.status);
+  }, [ticket.status]);
 
   const statusBadge = getTicketStatusBadge(ticket.status);
   const priorityBadge = getTicketPriorityBadge(ticket.priority);

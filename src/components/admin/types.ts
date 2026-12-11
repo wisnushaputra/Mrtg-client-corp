@@ -341,14 +341,3 @@ export function formatWibDatetimeLocalToOffsetIso(localValue: string): string {
   }
   return trimmed;
 }
-
-export function formatUtcDateToWibLocalInput(date: Date): string {
-  const wibOffsetMs = 7 * 60 * 60 * 1000;
-  const shifted = new Date(date.getTime() + wibOffsetMs);
-  const yyyy = String(shifted.getUTCFullYear()).padStart(4, "0");
-  const mm = String(shifted.getUTCMonth() + 1).padStart(2, "0");
-  const dd = String(shifted.getUTCDate()).padStart(2, "0");
-  const hh = String(shifted.getUTCHours()).padStart(2, "0");
-  const min = String(shifted.getUTCMinutes()).padStart(2, "0");
-  return `${yyyy}-${mm}-${dd}T${hh}:${min}`;
-}

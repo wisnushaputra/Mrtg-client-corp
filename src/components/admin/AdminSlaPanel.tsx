@@ -280,12 +280,16 @@ export function AdminSlaPanel({
 
   const circuitOptions = useMemo(
     () =>
-      customers.flatMap((customer) =>
-        customer.circuits.map((circuit) => ({
-          id: circuit.id,
-          label: `${resolveAdminCustomerName(customer)} | ${resolveAdminCircuitName(circuit)} (#${circuit.cactiGraphId})`,
-        }))
-      ),
+      customers
+        .filter((customer) => customer.isActive)
+        .flatMap((customer) =>
+          customer.circuits
+            .filter((circuit) => circuit.isActive)
+            .map((circuit) => ({
+              id: circuit.id,
+              label: `${resolveAdminCustomerName(customer)} | ${resolveAdminCircuitName(circuit)} (#${circuit.cactiGraphId})`,
+            }))
+        ),
     [customers]
   );
 
@@ -477,7 +481,7 @@ export function AdminSlaPanel({
               />
             </div>
 
-            <div className="flex flex-col gap-1.5">
+            <div className="flex min-w-0 flex-col gap-1.5">
               <label
                 htmlFor="admin-sla-customer"
                 className="text-[12px] font-semibold text-[#12264A]"
@@ -488,7 +492,7 @@ export function AdminSlaPanel({
                 id="admin-sla-customer"
                 value={customerId}
                 onChange={(event) => setCustomerId(event.target.value)}
-                className="min-h-11 rounded-[6px] border border-[#7A8CA5] bg-white px-3 py-2 text-[14px] text-[#12264A] focus:border-[#2155A4] focus:outline-none"
+                className="min-h-11 w-full rounded-[6px] border border-[#7A8CA5] bg-white px-3 py-2 text-[14px] text-[#12264A] focus:border-[#2155A4] focus:outline-none"
               >
                 <option value="">Semua Customer</option>
                 {customers.map((customer) => (
@@ -670,7 +674,7 @@ export function AdminSlaPanel({
           className="mt-4 space-y-4"
         >
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="manual-sla-circuit"
                 className="block text-[12px] font-semibold text-[#12264A]"
@@ -692,7 +696,7 @@ export function AdminSlaPanel({
               </select>
             </div>
 
-            <div>
+            <div className="min-w-0">
               <label
                 htmlFor="manual-sla-event-type"
                 className="block text-[12px] font-semibold text-[#12264A]"
