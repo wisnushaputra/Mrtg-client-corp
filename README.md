@@ -71,6 +71,11 @@ Salin `.env.example` menjadi `.env` lalu sesuaikan nilainya:
 | `MONITOR_INTERVAL_SEC` | Tidak | Interval polling worker dalam detik (default `60`) |
 | `SEED_ADMIN_EMAIL` | Opsional | Email awal Admin NOC untuk seeding (`prisma/seed.ts`) |
 | `SEED_ADMIN_PASSWORD` | Opsional | Kata sandi awal Admin NOC (min 8 karakter) |
+| `POSTGRES_DB` | Opsional (Docker) | Nama database PostgreSQL pada Compose (default `passnet_mrtg`) |
+| `POSTGRES_USER` | Opsional (Docker) | User PostgreSQL pada Compose (default `passnet`) |
+| `POSTGRES_PASSWORD` | Wajib (Docker) | Kata sandi PostgreSQL pada Compose (wajib diisi di `.env`) |
+| `BIND_HOST` | Opsional (Docker) | IP host binding untuk port web (default `127.0.0.1` agar hanya reverse proxy lokal yang mengakses HTTP port `3000`) |
+| `PORT` | Opsional (Docker) | Port host untuk container `web` (default `3000`) |
 
 ---
 
@@ -110,7 +115,8 @@ Repositori menyediakan `Dockerfile` multi-stage (`node:22-alpine`) dan `docker-c
 ```bash
 # 1. Siapkan .env produksi pada server VPS
 cp .env.example .env
-# Edit .env: isi SESSION_ENCRYPTION_KEY acak (openssl rand -hex 32),
+# Edit .env: wajib isi POSTGRES_PASSWORD yang kuat, SESSION_ENCRYPTION_KEY acak
+# (openssl rand -hex 32), DATABASE_URL (mengarah ke host `postgres` bila memakai Compose),
 # CACTI_BASE_URL lewat WireGuard/IP privat, CACTI_SERVICE_USERNAME/PASSWORD,
 # serta SEED_ADMIN_EMAIL dan SEED_ADMIN_PASSWORD.
 
@@ -123,9 +129,9 @@ docker compose logs -f web monitor
 ```
 
 Catatan deployment:
-- Layanan `web` menunggu `postgres` sehat (`pg_isready`), menjalankan sinkronisasi schema Prisma + seeding Admin NOC bila env diset, lalu menjalankan `node server.js` pada port `3000`.
-- Layanan `monitor` memakai image yang sama dan menjalankan `npx tsx scripts/monitor-worker.ts`.
-- Arahkan reverse proxy HTTPS (Nginx/Caddy) ke `127.0.0.1:3000` dengan meneruskan header `Host`, `X-Real-IP`, `X-Forwarded-For`, dan `X-Forwarded-Proto`.
+- Layanan `web` menunggu `postgres` sehat (`pg_isready`), menjalankan sinkronisasi schema Prisma + seeding Admin NOC bila env diset, lalu menjalankan `node server.js` yang terikat pada `${BIND_HOST:-127.0.0.1}:${PORT:-3000}` (`127.0.0.1:3000` secara default).
+- Layanan `monitor` menunggu `postgres` dan `web` berstatus healthy sebelum menjalankan `npx tsx scripts/monitor-worker.ts`, sehingga tidak mendahului migrasi schema saat boot pertama.
+- Arahkan reverse proxy HTTPS (Nginx/Caddy) ke `127.0.0.1:3000` dengan meneruskan header `Host`, `X-Real-IP`, `X-Forwarded-For`, dan `X-Forwarded-Proto`. Jangan membuka port HTTP `3000` langsung ke publik karena mode produksi menandai cookie sesi sebagai `Secure`.
 
 ---
 

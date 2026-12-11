@@ -1,7 +1,44 @@
+import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { PrismaClient } from "@prisma/client";
 import { hashPassword } from "../src/services/auth/password";
+
+function loadDotEnvIfPresent(): void {
+  const envPath = path.resolve(process.cwd(), ".env");
+  if (!fs.existsSync(envPath)) {
+    return;
+  }
+
+  const content = fs.readFileSync(envPath, "utf8");
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) {
+      continue;
+    }
+
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+
+    if (!(key in process.env)) {
+      process.env[key] = value;
+    }
+  }
+}
+
+loadDotEnvIfPresent();
 
 const EM_DASH = "\u2014";
 
@@ -383,7 +420,11 @@ test.describe("Passnet Corporate MRTG & SLA Portal E2E + Antislop", () => {
     await adminPage.waitForURL("**/admin");
 
     await adminPage.getByRole("button", { name: "Cek Sekarang" }).click();
-    await expect(adminPage.getByText("Link Down (> 5 Menit)").first()).toBeVisible();
+    const alertsPanel = adminPage.getByRole("region", {
+      name: "Panel Alert Link Down Aktif dan Status Cacti",
+    });
+    await expect(alertsPanel.getByText("1 Link Down Aktif")).toBeVisible();
+    await expect(alertsPanel.getByText("Graph #101")).toBeVisible();
 
     // Customer refreshes /monitoring and sees Link Down (> 5 Menit) banner
     await customerPage.reload();
@@ -448,15 +489,14 @@ test.describe("Passnet Corporate MRTG & SLA Portal E2E + Antislop", () => {
     ).toBeVisible();
 
     const excludeBtn = adminPage.getByRole("button", { name: "Kecualikan" }).first();
-    if (await excludeBtn.isVisible()) {
-      await excludeBtn.click();
-      await adminPage
-        .getByRole("button", { name: "Konfirmasi Kecualikan" })
-        .click();
-      await expect(
-        adminPage.getByRole("button", { name: "Hitung Kembali" }).first()
-      ).toBeVisible();
-    }
+    await expect(excludeBtn).toBeVisible();
+    await excludeBtn.click();
+    await adminPage
+      .getByRole("button", { name: "Konfirmasi Kecualikan" })
+      .click();
+    await expect(
+      adminPage.getByRole("button", { name: "Hitung Kembali" }).first()
+    ).toBeVisible();
 
     const now = new Date();
     const startLocal = `${now.getFullYear()}-${String(
@@ -467,23 +507,21 @@ test.describe("Passnet Corporate MRTG & SLA Portal E2E + Antislop", () => {
     ).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}T01:30`;
 
     const circuitSelect = adminPage.locator("#manual-sla-circuit");
-    const firstCircuitValue = await circuitSelect
-      .locator("option")
-      .nth(1)
-      .getAttribute("value");
-    if (firstCircuitValue) {
-      await circuitSelect.selectOption(firstCircuitValue);
-      await adminPage
-        .locator("#manual-sla-event-type")
-        .selectOption("MAINTENANCE");
-      await adminPage.locator("#manual-sla-started-at").fill(startLocal);
-      await adminPage.locator("#manual-sla-ended-at").fill(endLocal);
-      await adminPage
-        .locator("#manual-sla-reason")
-        .fill("E2E scheduled maintenance window");
-      await adminPage.getByRole("button", { name: "Simpan Event SLA" }).click();
-      await expect(adminPage.getByText(/30(\.0+)? mnt/i).first()).toBeVisible();
-    }
+    const firstCircuitOption = circuitSelect.locator("option").nth(1);
+    await expect(firstCircuitOption).toBeAttached();
+    const firstCircuitValue = await firstCircuitOption.getAttribute("value");
+    expect(firstCircuitValue).toBeTruthy();
+    await circuitSelect.selectOption(firstCircuitValue ?? "");
+    await adminPage
+      .locator("#manual-sla-event-type")
+      .selectOption("MAINTENANCE");
+    await adminPage.locator("#manual-sla-started-at").fill(startLocal);
+    await adminPage.locator("#manual-sla-ended-at").fill(endLocal);
+    await adminPage
+      .locator("#manual-sla-reason")
+      .fill("E2E scheduled maintenance window");
+    await adminPage.getByRole("button", { name: "Simpan Event SLA" }).click();
+    await expect(adminPage.getByText(/30(\.0+)? mnt/i).first()).toBeVisible();
 
     await customerPage.goto("/sla");
     await expect(
