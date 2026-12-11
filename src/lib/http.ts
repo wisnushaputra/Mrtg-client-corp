@@ -39,64 +39,82 @@ export function errorJson(
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
-function resolveExpectedHost(request: Request): string | null {
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  if (forwardedHost) {
-    const first = forwardedHost.split(",")[0]?.trim();
-    if (first) {
-      return first.toLowerCase();
-    }
-  }
+interface ExpectedOrigin {
+  protocol: string;
+  host: string;
+}
 
-  const hostHeader = request.headers.get("host")?.trim();
-  if (hostHeader) {
-    return hostHeader.toLowerCase();
-  }
-
+function resolveExpectedOrigin(request: Request): ExpectedOrigin | null {
+  let parsedRequestUrl: URL;
   try {
-    return new URL(request.url).host.toLowerCase();
+    parsedRequestUrl = new URL(request.url);
   } catch {
     return null;
+  }
+
+  // Behind Nginx/Docker, Host carries the canonical public host (e.g. mrtg.passnet.id
+  // or localhost:3000). Ignore client-spoofable X-Forwarded-Host overrides.
+  const hostHeader = request.headers.get("host")?.trim();
+  const host = (hostHeader || parsedRequestUrl.host).toLowerCase();
+  if (!host) {
+    return null;
+  }
+
+  const forwardedProto = request.headers.get("x-forwarded-proto");
+  let protocol = parsedRequestUrl.protocol.toLowerCase();
+  if (forwardedProto !== null) {
+    const firstProto = forwardedProto.split(",")[0]?.trim().toLowerCase();
+    if (firstProto !== "http" && firstProto !== "https") {
+      return null;
+    }
+    protocol = `${firstProto}:`;
+  }
+
+  return { protocol, host };
+}
+
+function matchesExpectedOrigin(rawUrl: string, expected: ExpectedOrigin): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol.toLowerCase() === expected.protocol &&
+      parsed.host.toLowerCase() === expected.host
+    );
+  } catch {
+    return false;
   }
 }
 
 export function assertSameOrigin(request: Request): boolean {
-  if (SAFE_METHODS.has(request.method.toUpperCase())) {
-    return true;
-  }
-
   const secFetchSite = request.headers.get("sec-fetch-site")?.trim().toLowerCase();
   if (secFetchSite === "cross-site") {
     return false;
   }
 
-  const expectedHost = resolveExpectedHost(request);
-  if (!expectedHost) {
+  if (SAFE_METHODS.has(request.method.toUpperCase())) {
+    return true;
+  }
+
+  const expected = resolveExpectedOrigin(request);
+  if (!expected) {
     return false;
   }
 
-  const origin = request.headers.get("origin")?.trim();
-  if (origin !== undefined) {
+  const rawOrigin = request.headers.get("origin");
+  if (rawOrigin !== null) {
+    const origin = rawOrigin.trim();
     if (!origin || origin.toLowerCase() === "null") {
       return false;
     }
-    try {
-      const originUrl = new URL(origin);
-      return originUrl.host.toLowerCase() === expectedHost;
-    } catch {
-      return false;
-    }
+    return matchesExpectedOrigin(origin, expected);
   }
 
-  const referer = request.headers.get("referer")?.trim();
-  if (referer !== undefined) {
-    try {
-      const refererUrl = new URL(referer);
-      return refererUrl.host.toLowerCase() === expectedHost;
-    } catch {
-      return false;
-    }
+  const rawReferer = request.headers.get("referer");
+  if (rawReferer !== null) {
+    return matchesExpectedOrigin(rawReferer.trim(), expected);
   }
 
-  return true;
+  // Fail closed on mutating requests missing Origin and Referer unless
+  // Sec-Fetch-Site explicitly signals same-origin or direct navigation.
+  return secFetchSite === "same-origin" || secFetchSite === "none";
 }

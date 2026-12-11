@@ -54,10 +54,52 @@ describe("env & http helpers", () => {
       method: "GET",
       headers: { host: "mrtg.passnet.id" },
     });
+    const crossSiteGetReq = new Request("https://mrtg.passnet.id/api/tickets", {
+      method: "GET",
+      headers: { host: "mrtg.passnet.id", "sec-fetch-site": "cross-site" },
+    });
+    const missingOriginReq = new Request("https://mrtg.passnet.id/api/tickets", {
+      method: "POST",
+      headers: { host: "mrtg.passnet.id" },
+    });
+    const sameOriginFetchReq = new Request("https://mrtg.passnet.id/api/tickets", {
+      method: "POST",
+      headers: { host: "mrtg.passnet.id", "sec-fetch-site": "same-origin" },
+    });
+    const schemeMismatchReq = new Request("http://localhost:3000/api/tickets", {
+      method: "POST",
+      headers: {
+        host: "mrtg.passnet.id",
+        "x-forwarded-proto": "https",
+        origin: "http://mrtg.passnet.id",
+      },
+    });
+    const forwardedProtoOkReq = new Request("http://localhost:3000/api/tickets", {
+      method: "POST",
+      headers: {
+        host: "mrtg.passnet.id",
+        "x-forwarded-proto": "https",
+        origin: "https://mrtg.passnet.id",
+      },
+    });
+    const spoofedForwardedHostReq = new Request("https://mrtg.passnet.id/api/tickets", {
+      method: "POST",
+      headers: {
+        host: "mrtg.passnet.id",
+        "x-forwarded-host": "evil.example",
+        origin: "https://evil.example",
+      },
+    });
     expect(assertSameOrigin(okReq)).toBe(true);
     expect(assertSameOrigin(evilReq)).toBe(false);
     expect(assertSameOrigin(nullOriginReq)).toBe(false);
     expect(assertSameOrigin(getReq)).toBe(true);
+    expect(assertSameOrigin(crossSiteGetReq)).toBe(false);
+    expect(assertSameOrigin(missingOriginReq)).toBe(false);
+    expect(assertSameOrigin(sameOriginFetchReq)).toBe(true);
+    expect(assertSameOrigin(schemeMismatchReq)).toBe(false);
+    expect(assertSameOrigin(forwardedProtoOkReq)).toBe(true);
+    expect(assertSameOrigin(spoofedForwardedHostReq)).toBe(false);
   });
 
   it("formats standard ok/error JSON envelopes", async () => {
