@@ -270,8 +270,7 @@ function PortalHeaderView({
 }
 
 function PortalHeaderWithSearchParams(props: PortalHeaderProps) {
-  const searchParams =
-    typeof useSearchParams === "function" ? useSearchParams() : null;
+  const searchParams = useSearchParams();
   const adminQueryTab = searchParams?.get("tab") ?? null;
   return <PortalHeaderView {...props} adminQueryTab={adminQueryTab} />;
 }

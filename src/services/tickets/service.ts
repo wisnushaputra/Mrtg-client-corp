@@ -113,7 +113,7 @@ export async function createCustomerTicket(
     await assertCustomerOwnsCircuit(parsed.customerId, parsed.circuitId, db);
   }
 
-  let nextNumber = await resolveNextTicketNumber(db);
+  const nextNumber = await resolveNextTicketNumber(db);
   let created: TicketWithRelations | null = null;
   const maxAttempts = 5;
 

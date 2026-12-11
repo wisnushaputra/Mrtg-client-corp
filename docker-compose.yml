@@ -1,0 +1,73 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-passnet_mrtg}
+      POSTGRES_USER: ${POSTGRES_USER:-passnet}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-passnet}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-passnet} -d ${POSTGRES_DB:-passnet_mrtg}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: passnet-mrtg-portal:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://passnet:passnet@postgres:5432/passnet_mrtg?schema=public}
+      CACTI_BASE_URL: ${CACTI_BASE_URL:-http://10.10.10.20/cacti}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      CACTI_RRA_MAP: ${CACTI_RRA_MAP:-}
+      CACTI_SERVICE_USERNAME: ${CACTI_SERVICE_USERNAME:-}
+      CACTI_SERVICE_PASSWORD: ${CACTI_SERVICE_PASSWORD:-}
+      MONITOR_INTERVAL_SEC: ${MONITOR_INTERVAL_SEC:-60}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL:-}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD:-}
+    command: >
+      sh -c "if [ -d prisma/migrations ] && [ -n \"$(ls -A prisma/migrations 2>/dev/null)\" ]; then npx prisma migrate deploy; else npx prisma db push --skip-generate; fi && npx tsx prisma/seed.ts && node server.js"
+
+  monitor:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: passnet-mrtg-portal:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgresql://passnet:passnet@postgres:5432/passnet_mrtg?schema=public}
+      CACTI_BASE_URL: ${CACTI_BASE_URL:-http://10.10.10.20/cacti}
+      SESSION_ENCRYPTION_KEY: ${SESSION_ENCRYPTION_KEY:-}
+      SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-8}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:3000}
+      SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-true}
+      CACTI_RRA_MAP: ${CACTI_RRA_MAP:-}
+      CACTI_SERVICE_USERNAME: ${CACTI_SERVICE_USERNAME:-}
+      CACTI_SERVICE_PASSWORD: ${CACTI_SERVICE_PASSWORD:-}
+      MONITOR_INTERVAL_SEC: ${MONITOR_INTERVAL_SEC:-60}
+    command: ["npx", "tsx", "scripts/monitor-worker.ts"]
+
+volumes:
+  pgdata:

@@ -66,6 +66,7 @@ function PreviewCard({
             Klik untuk memuat grafik {rangeOption.shortLabel}
           </div>
         ) : (
+          /* eslint-disable-next-line @next/next/no-img-element -- Streams dynamic authenticated Cacti PNG thumbnails directly from /api/graphs/[circuitId] */
           <img
             src={src}
             alt={`Pratinjau grafik ${circuitName} (${rangeOption.shortLabel})`}

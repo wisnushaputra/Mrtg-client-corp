@@ -47,8 +47,7 @@ function AdminTabQuerySync({
 }: {
   onTabFromUrl: (tab: AdminTabKey) => void;
 }) {
-  const searchParams =
-    typeof useSearchParams === "function" ? useSearchParams() : null;
+  const searchParams = useSearchParams();
   const rawTab = searchParams?.get("tab") ?? null;
   const previousRawTabRef = useRef<string | null | undefined>(undefined);
 

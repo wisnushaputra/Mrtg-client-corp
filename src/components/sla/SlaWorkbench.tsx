@@ -143,7 +143,7 @@ export function SlaWorkbench({
     };
   }, [month, circuitId, reloadTick, loadSlaReport]);
 
-  const reports = reportData?.reports ?? [];
+  const reports = useMemo(() => reportData?.reports ?? [], [reportData]);
   const exportUrl = buildSlaExportUrl(month, circuitId);
   const customerIdentity =
     [companyName, cactiUsername].filter(Boolean).join(" / ") ||

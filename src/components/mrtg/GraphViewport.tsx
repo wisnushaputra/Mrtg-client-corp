@@ -327,6 +327,7 @@ export function GraphViewport({
               </div>
             ) : null}
 
+            {/* eslint-disable-next-line @next/next/no-img-element -- Streams dynamic authenticated Cacti PNGs directly from /api/graphs/[circuitId] without next/image optimization */}
             <img
               src={imgSrc}
               alt={`Grafik MRTG ${resolveCircuitDisplayName(circuit)} (${activeRangeOption.label})`}

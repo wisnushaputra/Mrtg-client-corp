@@ -301,7 +301,7 @@ export function AdminSlaPanel({
     return found ? resolveAdminCustomerName(found) : "Customer Terpilih";
   }, [customers, customerId]);
 
-  const reports = reportData?.reports ?? [];
+  const reports = useMemo(() => reportData?.reports ?? [], [reportData]);
   const exportUrl = buildAdminSlaExportUrl(month, customerId);
   const periodTitle = formatSlaMonthLabel(reportData?.month ?? month);
 
