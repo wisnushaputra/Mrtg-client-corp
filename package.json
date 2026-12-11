@@ -12,7 +12,7 @@
     "test:coverage": "vitest run --coverage",
     "test:e2e": "playwright test",
     "prisma:generate": "prisma generate",
-    "monitor:worker": "tsx src/scripts/monitor-worker.ts"
+    "monitor:worker": "tsx scripts/monitor-worker.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.19.0",

@@ -296,6 +296,27 @@ function createInMemoryMonitoringDb() {
         }
       ),
     },
+    $transaction: vi.fn(async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> => {
+      const thresholdSnapshot = new Map(
+        Array.from(store.thresholds.entries(), ([k, v]) => [k, { ...v }])
+      );
+      const alertSnapshot = new Map(
+        Array.from(store.alerts.entries(), ([k, v]) => [k, { ...v }])
+      );
+      try {
+        return await fn(db);
+      } catch (error) {
+        store.thresholds.clear();
+        for (const [k, v] of thresholdSnapshot.entries()) {
+          store.thresholds.set(k, v);
+        }
+        store.alerts.clear();
+        for (const [k, v] of alertSnapshot.entries()) {
+          store.alerts.set(k, v);
+        }
+        throw error;
+      }
+    }),
     _store: store,
   };
 
@@ -489,6 +510,68 @@ describe("Traffic Threshold Evaluator & >5-Minute Monitoring Engine", () => {
       expect(recovered.action).toBe("RESOLVE_LINK_DOWN");
       expect(recovered.lastInboundBps).toBe(15420001n);
       expect(recovered.lastOutboundBps).toBe(6210000n);
+    });
+
+    it("resolves prior incident and opens a new alert on batch DOWN -> UP -> DOWN relapse without stranding threshold in DOWN", () => {
+      const priorDownAt = sampleAt(-600, 0, 0).timestamp;
+      const upAt = sampleAt(60, 5000000, 2000000);
+      const relapse0 = sampleAt(120, 0, 0);
+      const relapse360 = sampleAt(480, 0, 0);
+
+      const res = evaluateCircuitSamples({
+        currentState: "DOWN",
+        downSince: priorDownAt,
+        minTrafficBps: 0n,
+        minDownSeconds: 300,
+        hasActiveAlert: true,
+        samples: [upAt, relapse0, relapse360],
+      });
+
+      expect(res.nextState).toBe("DOWN");
+      expect(res.downSince).toEqual(relapse0.timestamp);
+      expect(res.action).toBe("RESOLVE_AND_OPEN_LINK_DOWN");
+      expect(res.resolveExistingAlert).toBe(true);
+      expect(res.resolvedAt).toEqual(upAt.timestamp);
+      expect(res.openNewAlert).toBe(true);
+      expect(res.alertStartedAt).toEqual(relapse0.timestamp);
+    });
+
+    it("returns action NONE with no false recovery when UP batch flaps DOWN -> UP within one window", () => {
+      const res = evaluateCircuitSamples({
+        currentState: "UP",
+        downSince: null,
+        minTrafficBps: 0n,
+        minDownSeconds: 300,
+        hasActiveAlert: false,
+        samples: [
+          sampleAt(0, 0, 0),
+          sampleAt(360, 0, 0),
+          sampleAt(420, 8000000, 3000000),
+        ],
+      });
+
+      expect(res.nextState).toBe("UP");
+      expect(res.downSince).toBeNull();
+      expect(res.action).toBe("NONE");
+      expect(res.resolveExistingAlert).toBe(false);
+      expect(res.openNewAlert).toBe(false);
+    });
+
+    it("self-heals by emitting OPEN_LINK_DOWN when currentState is DOWN without an active alert", () => {
+      const downAt = sampleAt(0, 0, 0).timestamp;
+      const res = evaluateCircuitSamples({
+        currentState: "DOWN",
+        downSince: downAt,
+        minTrafficBps: 0n,
+        minDownSeconds: 300,
+        hasActiveAlert: false,
+        samples: [sampleAt(420, 0, 0)],
+      });
+
+      expect(res.nextState).toBe("DOWN");
+      expect(res.action).toBe("OPEN_LINK_DOWN");
+      expect(res.openNewAlert).toBe(true);
+      expect(res.alertStartedAt).toEqual(downAt);
     });
   });
 
@@ -811,6 +894,185 @@ describe("Traffic Threshold Evaluator & >5-Minute Monitoring Engine", () => {
       expect(logs.some((line) => line.includes("CACTI_SERVICE_NOT_CONFIGURED"))).toBe(true);
       expect(logs.some((line) => line.includes("Stopped gracefully"))).toBe(true);
       expect(logs.join("\n")).not.toContain("svc_secret_password");
+    });
+
+    it("resolves old alert and opens new alert on batch DOWN -> UP -> DOWN relapse and ignores transient UP -> DOWN -> UP", async () => {
+      process.env.CACTI_SERVICE_USERNAME = "svc_monitor";
+      process.env.CACTI_SERVICE_PASSWORD = "svc_secret_password";
+
+      const { db, seedCircuit, store } = createInMemoryMonitoringDb();
+      seedCircuit({
+        customerId: "cust_a",
+        cactiUsername: "pt_nusantara",
+        circuitId: "cir_relapse",
+        cactiGraphId: 301,
+        currentState: "DOWN",
+      });
+      seedCircuit({
+        customerId: "cust_a",
+        cactiUsername: "pt_nusantara",
+        circuitId: "cir_transient",
+        cactiGraphId: 302,
+        currentState: "UP",
+      });
+
+      const priorStart = sampleAt(-600, 0, 0).timestamp;
+      const thRelapse = store.thresholds.get("thr_cir_relapse")!;
+      store.thresholds.set("thr_cir_relapse", {
+        ...thRelapse,
+        downSince: priorStart,
+        lastSampleAt: sampleAt(-300, 0, 0).timestamp,
+      });
+      store.alerts.set("alt_prior", {
+        id: "alt_prior",
+        circuitId: "cir_relapse",
+        customerId: "cust_a",
+        alertType: "LINK_DOWN",
+        status: "ACTIVE",
+        startedAt: priorStart,
+        triggeredAt: sampleAt(-240, 0, 0).timestamp,
+        resolvedAt: null,
+        message: "Prior link down",
+        excludedFromSla: false,
+        slaExclusionReason: null,
+        createdAt: priorStart,
+        updatedAt: priorStart,
+      });
+
+      const onDownSpy = vi.fn(
+        async (_payload: CircuitLinkDownNotificationPayload) => undefined
+      );
+      const onRecoveredSpy = vi.fn(
+        async (_payload: CircuitRecoveredNotificationPayload) => undefined
+      );
+      notificationHooks.onCircuitLinkDown = onDownSpy;
+      notificationHooks.onCircuitRecovered = onRecoveredSpy;
+
+      const mockClient: CactiClient = {
+        login: vi.fn(async () => ({
+          status: "OK" as const,
+          cookieHeader: "Cacti=ok",
+        })),
+        fetchAllowedGraphs: vi.fn(async () => ({ status: "OK" as const, graphs: [] })),
+        fetchGraphImage: vi.fn(async () => ({
+          status: "OK" as const,
+          contentType: "image/png",
+          data: new Uint8Array(),
+        })),
+        fetchGraphCsv: vi.fn(async (_cookie, graphId) => {
+          if (graphId === 301) {
+            return {
+              status: "OK" as const,
+              csv: "",
+              samples: [
+                sampleAt(60, 5000000, 2000000),
+                sampleAt(120, 0, 0),
+                sampleAt(480, 0, 0),
+              ],
+            };
+          }
+          return {
+            status: "OK" as const,
+            csv: "",
+            samples: [
+              sampleAt(0, 0, 0),
+              sampleAt(360, 0, 0),
+              sampleAt(420, 5000000, 2000000),
+            ],
+          };
+        }),
+        checkHealth: vi.fn(async () => ({
+          reachable: true,
+          statusCode: 200,
+          latencyMs: 10,
+          baseUrl: "http://cacti.local",
+        })),
+      };
+
+      const res = await runMonitoringPass({
+        db,
+        cactiClient: mockClient,
+        now: sampleAt(480, 0, 0).timestamp,
+      });
+
+      expect(res).toEqual({ checked: 2, openedAlerts: 1, resolvedAlerts: 1 });
+      expect(store.thresholds.get("thr_cir_relapse")?.currentState).toBe("DOWN");
+      expect(store.thresholds.get("thr_cir_relapse")?.downSince).toEqual(
+        sampleAt(120, 0, 0).timestamp
+      );
+      expect(store.thresholds.get("thr_cir_transient")?.currentState).toBe("UP");
+
+      const priorAlert = store.alerts.get("alt_prior");
+      expect(priorAlert?.status).toBe("RESOLVED");
+      expect(priorAlert?.resolvedAt).toEqual(sampleAt(60, 0, 0).timestamp);
+
+      const activeAlerts = Array.from(store.alerts.values()).filter(
+        (a) => a.status === "ACTIVE"
+      );
+      expect(activeAlerts).toHaveLength(1);
+      expect(activeAlerts[0].startedAt).toEqual(sampleAt(120, 0, 0).timestamp);
+      expect(onRecoveredSpy).toHaveBeenCalledTimes(1);
+      expect(onDownSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("rolls back threshold state update via $transaction when alert creation fails", async () => {
+      process.env.CACTI_SERVICE_USERNAME = "svc_monitor";
+      process.env.CACTI_SERVICE_PASSWORD = "svc_secret_password";
+
+      const { db, seedCircuit, store } = createInMemoryMonitoringDb();
+      seedCircuit({
+        customerId: "cust_a",
+        cactiUsername: "pt_nusantara",
+        circuitId: "cir_tx",
+        cactiGraphId: 401,
+        currentState: "UP",
+      });
+
+      const onDownSpy = vi.fn(
+        async (_payload: CircuitLinkDownNotificationPayload) => undefined
+      );
+      notificationHooks.onCircuitLinkDown = onDownSpy;
+
+      (
+        db.circuitAlert.create as unknown as ReturnType<typeof vi.fn>
+      ).mockRejectedValueOnce(new Error("Transient DB failure"));
+
+      const mockClient: CactiClient = {
+        login: vi.fn(async () => ({
+          status: "OK" as const,
+          cookieHeader: "Cacti=ok",
+        })),
+        fetchAllowedGraphs: vi.fn(async () => ({ status: "OK" as const, graphs: [] })),
+        fetchGraphImage: vi.fn(async () => ({
+          status: "OK" as const,
+          contentType: "image/png",
+          data: new Uint8Array(),
+        })),
+        fetchGraphCsv: vi.fn(async () => ({
+          status: "OK" as const,
+          csv: "",
+          samples: [sampleAt(0, 0, 0), sampleAt(360, 0, 0)],
+        })),
+        checkHealth: vi.fn(async () => ({
+          reachable: true,
+          statusCode: 200,
+          latencyMs: 10,
+          baseUrl: "http://cacti.local",
+        })),
+      };
+
+      await expect(
+        runMonitoringPass({
+          db,
+          cactiClient: mockClient,
+          now: sampleAt(360, 0, 0).timestamp,
+        })
+      ).rejects.toThrow("Transient DB failure");
+
+      expect(store.thresholds.get("thr_cir_tx")?.currentState).toBe("UP");
+      expect(store.thresholds.get("thr_cir_tx")?.downSince).toBeNull();
+      expect(store.alerts.size).toBe(0);
+      expect(onDownSpy).not.toHaveBeenCalled();
     });
   });
 });

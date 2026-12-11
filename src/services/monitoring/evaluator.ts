@@ -11,7 +11,11 @@ import { z } from "zod";
 import type { CactiCsvSample } from "@/services/cacti/types";
 import { serializeBigIntValue } from "@/services/customers/service";
 
-export type EvaluationAction = "NONE" | "OPEN_LINK_DOWN" | "RESOLVE_LINK_DOWN";
+export type EvaluationAction =
+  | "NONE"
+  | "OPEN_LINK_DOWN"
+  | "RESOLVE_LINK_DOWN"
+  | "RESOLVE_AND_OPEN_LINK_DOWN";
 
 export interface EvaluateCircuitSamplesInput {
   currentState: ThresholdState;
@@ -29,6 +33,9 @@ export interface EvaluateCircuitSamplesResult {
   lastInboundBps: bigint | null;
   lastOutboundBps: bigint | null;
   action: EvaluationAction;
+  resolveExistingAlert: boolean;
+  resolvedAt: Date | null;
+  openNewAlert: boolean;
   alertStartedAt: Date | null;
   consecutiveDownCount: number;
 }
@@ -126,6 +133,8 @@ export function evaluateCircuitSamples(
   input: EvaluateCircuitSamplesInput
 ): EvaluateCircuitSamplesResult {
   const minDownSeconds = minDownSecondsSchema.parse(input.minDownSeconds);
+  const initiallyHasActiveAlert =
+    input.hasActiveAlert ?? input.currentState === "DOWN";
 
   if (input.samples.length === 0) {
     const initialCount =
@@ -140,6 +149,9 @@ export function evaluateCircuitSamples(
       lastInboundBps: null,
       lastOutboundBps: null,
       action: "NONE",
+      resolveExistingAlert: false,
+      resolvedAt: null,
+      openNewAlert: false,
       alertStartedAt: null,
       consecutiveDownCount: initialCount,
     };
@@ -155,22 +167,30 @@ export function evaluateCircuitSamples(
     : null;
   let consecutiveDownCount =
     (state === "SUSPECT" || state === "DOWN") && downSince !== null ? 1 : 0;
-  let openedAlert = false;
+  let hasOpenAlert = initiallyHasActiveAlert;
+  let resolveExistingAlert = false;
+  let resolvedAt: Date | null = null;
+  let openNewAlert = false;
   let alertStartedAt: Date | null = null;
-  let shouldResolve = false;
 
   for (const sample of sortedSamples) {
     const down = isSampleDown(sample, input.minTrafficBps);
 
     if (!down) {
-      if (state === "DOWN" || Boolean(input.hasActiveAlert)) {
-        shouldResolve = true;
+      if (hasOpenAlert) {
+        if (openNewAlert) {
+          openNewAlert = false;
+          alertStartedAt = null;
+          hasOpenAlert = false;
+        } else {
+          resolveExistingAlert = true;
+          resolvedAt = resolvedAt ?? new Date(sample.timestamp.getTime());
+          hasOpenAlert = false;
+        }
       }
       state = "UP";
       downSince = null;
       consecutiveDownCount = 0;
-      openedAlert = false;
-      alertStartedAt = null;
       continue;
     }
 
@@ -189,12 +209,11 @@ export function evaluateCircuitSamples(
       (sample.timestamp.getTime() - downSince.getTime()) / 1000;
 
     if (consecutiveDownCount >= 2 && downSeconds > minDownSeconds) {
-      if (state !== "DOWN") {
-        state = "DOWN";
-        if (input.currentState !== "DOWN" && !input.hasActiveAlert) {
-          openedAlert = true;
-          alertStartedAt = new Date(downSince.getTime());
-        }
+      state = "DOWN";
+      if (!hasOpenAlert) {
+        hasOpenAlert = true;
+        openNewAlert = true;
+        alertStartedAt = new Date(downSince.getTime());
       }
     } else if (state !== "DOWN") {
       state = "SUSPECT";
@@ -202,11 +221,14 @@ export function evaluateCircuitSamples(
   }
 
   const latest = sortedSamples[sortedSamples.length - 1];
-  const action: EvaluationAction = openedAlert
-    ? "OPEN_LINK_DOWN"
-    : shouldResolve
-      ? "RESOLVE_LINK_DOWN"
-      : "NONE";
+  const action: EvaluationAction =
+    resolveExistingAlert && openNewAlert
+      ? "RESOLVE_AND_OPEN_LINK_DOWN"
+      : openNewAlert
+        ? "OPEN_LINK_DOWN"
+        : resolveExistingAlert
+          ? "RESOLVE_LINK_DOWN"
+          : "NONE";
 
   return {
     nextState: state,
@@ -215,6 +237,9 @@ export function evaluateCircuitSamples(
     lastInboundBps: toNullableBigInt(latest.inboundBps),
     lastOutboundBps: toNullableBigInt(latest.outboundBps),
     action,
+    resolveExistingAlert,
+    resolvedAt,
+    openNewAlert,
     alertStartedAt,
     consecutiveDownCount,
   };

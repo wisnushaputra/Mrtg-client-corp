@@ -232,78 +232,101 @@ export async function runMonitoringPass(
       hasActiveAlert: Boolean(activeAlert),
     });
 
-    await db.circuitThreshold.update({
-      where: { id: threshold.id },
-      data: {
-        currentState: evaluation.nextState,
-        downSince: evaluation.downSince,
-        lastSampleAt: evaluation.lastSampleAt,
-        lastInboundBps: evaluation.lastInboundBps,
-        lastOutboundBps: evaluation.lastOutboundBps,
-        lastCheckedAt: now,
-      },
-    });
-
     const displayName = resolveDisplayName(circuit);
 
-    if (evaluation.action === "OPEN_LINK_DOWN" && !activeAlert) {
-      const startedAt = evaluation.alertStartedAt ?? evaluation.downSince ?? now;
-      const message = `Link ${displayName} terdeteksi down melebihi batas ${threshold.minDownSeconds} detik.`;
-      const createdAlert = await db.circuitAlert.create({
+    const persistTransition = async (tx: PrismaClient) => {
+      await tx.circuitThreshold.update({
+        where: { id: threshold.id },
         data: {
-          circuitId: circuit.id,
-          customerId: circuit.customerId,
-          alertType: "LINK_DOWN",
-          status: "ACTIVE",
-          startedAt,
-          triggeredAt: now,
-          message,
-        },
-      });
-      openedAlerts += 1;
-
-      await notifySafely(notificationHooks.onCircuitLinkDown, {
-        alertId: createdAlert.id,
-        circuitId: circuit.id,
-        customerId: circuit.customerId,
-        cactiGraphId: circuit.cactiGraphId,
-        displayName,
-        startedAt: createdAlert.startedAt,
-        triggeredAt: createdAlert.triggeredAt,
-        message: createdAlert.message,
-      });
-    } else if (evaluation.action === "RESOLVE_LINK_DOWN" && activeAlert) {
-      const resolvedAlert = await db.circuitAlert.update({
-        where: { id: activeAlert.id },
-        data: {
-          status: "RESOLVED",
-          resolvedAt: now,
+          currentState: evaluation.nextState,
+          downSince: evaluation.downSince,
+          lastSampleAt: evaluation.lastSampleAt,
+          lastInboundBps: evaluation.lastInboundBps,
+          lastOutboundBps: evaluation.lastOutboundBps,
+          lastCheckedAt: now,
         },
       });
 
-      await db.circuitAlert.updateMany({
-        where: {
-          circuitId: circuit.id,
-          alertType: "LINK_DOWN",
-          status: "ACTIVE",
-        },
-        data: {
-          status: "RESOLVED",
-          resolvedAt: now,
-        },
-      });
+      let resolvedAlertRecord = null;
+      if (evaluation.resolveExistingAlert && activeAlert) {
+        const resolvedAt = evaluation.resolvedAt ?? now;
+        resolvedAlertRecord = await tx.circuitAlert.update({
+          where: { id: activeAlert.id },
+          data: {
+            status: "RESOLVED",
+            resolvedAt,
+          },
+        });
 
+        await tx.circuitAlert.updateMany({
+          where: {
+            circuitId: circuit.id,
+            alertType: "LINK_DOWN",
+            status: "ACTIVE",
+          },
+          data: {
+            status: "RESOLVED",
+            resolvedAt,
+          },
+        });
+      }
+
+      let createdAlertRecord = null;
+      if (
+        evaluation.openNewAlert &&
+        (!activeAlert || evaluation.resolveExistingAlert)
+      ) {
+        const startedAt =
+          evaluation.alertStartedAt ?? evaluation.downSince ?? now;
+        const message = `Link ${displayName} terdeteksi down melebihi batas ${threshold.minDownSeconds} detik.`;
+        createdAlertRecord = await tx.circuitAlert.create({
+          data: {
+            circuitId: circuit.id,
+            customerId: circuit.customerId,
+            alertType: "LINK_DOWN",
+            status: "ACTIVE",
+            startedAt,
+            triggeredAt: now,
+            message,
+          },
+        });
+      }
+
+      return { resolvedAlertRecord, createdAlertRecord };
+    };
+
+    const { resolvedAlertRecord, createdAlertRecord } =
+      typeof db.$transaction === "function"
+        ? await db.$transaction((tx) =>
+            persistTransition(tx as unknown as PrismaClient)
+          )
+        : await persistTransition(db);
+
+    if (resolvedAlertRecord) {
       resolvedAlerts += 1;
-
       await notifySafely(notificationHooks.onCircuitRecovered, {
-        alertId: resolvedAlert.id,
+        alertId: resolvedAlertRecord.id,
         circuitId: circuit.id,
         customerId: circuit.customerId,
         cactiGraphId: circuit.cactiGraphId,
         displayName,
-        startedAt: resolvedAlert.startedAt,
-        resolvedAt: now,
+        startedAt: resolvedAlertRecord.startedAt,
+        resolvedAt: resolvedAlertRecord.resolvedAt ?? now,
         message: `Link ${displayName} telah pulih dan traffic kembali normal.`,
+      });
+    }
+
+    if (createdAlertRecord) {
+      openedAlerts += 1;
+      await notifySafely(notificationHooks.onCircuitLinkDown, {
+        alertId: createdAlertRecord.id,
+        circuitId: circuit.id,
+        customerId: circuit.customerId,
+        cactiGraphId: circuit.cactiGraphId,
+        displayName,
+        startedAt: createdAlertRecord.startedAt,
+        triggeredAt: createdAlertRecord.triggeredAt,
+        message: createdAlertRecord.message,
       });
     }
   }
