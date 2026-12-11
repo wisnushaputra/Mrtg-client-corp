@@ -128,7 +128,7 @@ export default function AdminLoginPage() {
             </div>
           ) : null}
 
-          <form onSubmit={handleSubmit} className="mt-6 space-y-4">
+          <form onSubmit={handleSubmit} noValidate className="mt-6 space-y-4">
             <div>
               <label
                 htmlFor="admin-email"
@@ -170,6 +170,7 @@ export default function AdminLoginPage() {
                 />
                 <button
                   type="button"
+                  aria-pressed={showPassword}
                   onClick={() => setShowPassword((prev) => !prev)}
                   className="absolute right-1.5 inline-flex min-h-11 items-center gap-1 rounded-[4px] px-2.5 text-[12px] font-semibold text-[#2155A4] hover:bg-[#EBF2FC] md:min-h-8"
                 >

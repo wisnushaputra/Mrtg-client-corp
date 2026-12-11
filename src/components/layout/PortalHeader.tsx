@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   FileBarChart2,
@@ -91,30 +91,43 @@ function TabIcon({ icon }: { icon: NavTab["icon"] }) {
   return <Ticket className="h-4 w-4 shrink-0" aria-hidden="true" />;
 }
 
-export function PortalHeader({
+interface PortalHeaderViewProps extends PortalHeaderProps {
+  adminQueryTab: string | null;
+}
+
+function PortalHeaderView({
   mode,
   companyName,
   cactiUsername,
   adminName,
   adminEmail,
   activeTab,
-}: PortalHeaderProps) {
+  adminQueryTab,
+}: PortalHeaderViewProps) {
   const pathname = usePathname() ?? "";
   const router = useRouter();
-  const [adminQueryTab, setAdminQueryTab] = useState<string | null>(null);
+  const [clickedTab, setClickedTab] = useState<PortalTabKey | null>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
   useEffect(() => {
-    if (mode !== "admin" || typeof window === "undefined") {
+    setClickedTab(null);
+  }, [pathname, adminQueryTab]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
       return;
     }
-    const params = new URLSearchParams(window.location.search);
-    setAdminQueryTab(params.get("tab"));
-  }, [mode, pathname]);
+    const handlePopState = () => setClickedTab(null);
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
 
   const resolvedActiveTab: PortalTabKey = (() => {
     if (activeTab) {
       return activeTab;
+    }
+    if (clickedTab) {
+      return clickedTab;
     }
     if (mode === "admin") {
       if (adminQueryTab === "sla") {
@@ -190,6 +203,7 @@ export function PortalHeader({
                   <Link
                     key={tab.key}
                     href={tab.href}
+                    onClick={() => setClickedTab(tab.key)}
                     aria-current={isActive ? "page" : undefined}
                     className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-[14px] transition-colors ${
                       isActive
@@ -237,6 +251,7 @@ export function PortalHeader({
             <Link
               key={tab.key}
               href={tab.href}
+              onClick={() => setClickedTab(tab.key)}
               aria-current={isActive ? "page" : undefined}
               className={`flex min-h-[60px] flex-col items-center justify-center gap-1 border-t-2 px-2 py-2 text-center text-[12px] ${
                 isActive
@@ -251,5 +266,20 @@ export function PortalHeader({
         })}
       </nav>
     </>
+  );
+}
+
+function PortalHeaderWithSearchParams(props: PortalHeaderProps) {
+  const searchParams =
+    typeof useSearchParams === "function" ? useSearchParams() : null;
+  const adminQueryTab = searchParams?.get("tab") ?? null;
+  return <PortalHeaderView {...props} adminQueryTab={adminQueryTab} />;
+}
+
+export function PortalHeader(props: PortalHeaderProps) {
+  return (
+    <Suspense fallback={<PortalHeaderView {...props} adminQueryTab={null} />}>
+      <PortalHeaderWithSearchParams {...props} />
+    </Suspense>
   );
 }

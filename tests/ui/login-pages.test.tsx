@@ -7,6 +7,7 @@ import { PortalHeader } from "@/components/layout/PortalHeader";
 const pushMock = vi.fn();
 const refreshMock = vi.fn();
 let mockedPathname = "/monitoring";
+let mockedSearchParams = new URLSearchParams();
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({
@@ -15,6 +16,7 @@ vi.mock("next/navigation", () => ({
     replace: vi.fn(),
   }),
   usePathname: () => mockedPathname,
+  useSearchParams: () => mockedSearchParams,
 }));
 
 describe("Task 14: V5 Layout Shell & Login Pages", () => {
@@ -22,6 +24,7 @@ describe("Task 14: V5 Layout Shell & Login Pages", () => {
     pushMock.mockReset();
     refreshMock.mockReset();
     mockedPathname = "/monitoring";
+    mockedSearchParams = new URLSearchParams();
   });
 
   afterEach(() => {
@@ -47,14 +50,17 @@ describe("Task 14: V5 Layout Shell & Login Pages", () => {
       expect(passwordInput).toHaveAttribute("type", "password");
 
       const toggleBtn = screen.getByRole("button", { name: /Tampilkan/i });
+      expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
       fireEvent.click(toggleBtn);
       expect(passwordInput).toHaveAttribute("type", "text");
-      expect(
-        screen.getByRole("button", { name: /Sembunyikan/i })
-      ).toBeInTheDocument();
+      const hideBtn = screen.getByRole("button", { name: /Sembunyikan/i });
+      expect(hideBtn).toHaveAttribute("aria-pressed", "true");
 
-      fireEvent.click(screen.getByRole("button", { name: /Sembunyikan/i }));
+      fireEvent.click(hideBtn);
       expect(passwordInput).toHaveAttribute("type", "password");
+      expect(
+        screen.getByRole("button", { name: /Tampilkan/i })
+      ).toHaveAttribute("aria-pressed", "false");
 
       expect(screen.getByText(/\+62 813-2442-2005/)).toBeInTheDocument();
       expect(screen.getByText(/\+62 89 9224 4777/)).toBeInTheDocument();
@@ -137,6 +143,17 @@ describe("Task 14: V5 Layout Shell & Login Pages", () => {
       expect(alert).toHaveTextContent("Username atau kata sandi Cacti salah.");
       expect(pushMock).not.toHaveBeenCalled();
     });
+
+    it("uses noValidate and renders Indonesian Zod alert on empty customer form submit", async () => {
+      const { container } = render(<CustomerLoginPage />);
+      const form = container.querySelector("form");
+      expect(form).toHaveAttribute("novalidate");
+
+      fireEvent.click(screen.getByRole("button", { name: /Masuk/i }));
+
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Username Cacti wajib diisi.");
+    });
   });
 
   describe("PortalHeader Navigation Shell", () => {
@@ -217,6 +234,42 @@ describe("Task 14: V5 Layout Shell & Login Pages", () => {
         expect(pushMock).toHaveBeenCalledWith("/admin/login");
       });
     });
+
+    it("highlights Admin NOC query-string tabs (?tab=sla and ?tab=tickets) and updates on tab click", () => {
+      mockedPathname = "/admin";
+      mockedSearchParams = new URLSearchParams("tab=sla");
+
+      const { rerender } = render(<PortalHeader mode="admin" />);
+
+      const slaLinks = screen.getAllByRole("link", { name: /Laporan SLA/i });
+      expect(slaLinks[0]).toHaveAttribute("aria-current", "page");
+      expect(
+        screen.getAllByRole("link", { name: /Customer & Cacti/i })[0]
+      ).not.toHaveAttribute("aria-current", "page");
+
+      mockedSearchParams = new URLSearchParams("tab=tickets");
+      rerender(<PortalHeader mode="admin" />);
+
+      const ticketLinks = screen.getAllByRole("link", {
+        name: /Antrean Tiket/i,
+      });
+      expect(ticketLinks[0]).toHaveAttribute("aria-current", "page");
+      expect(slaLinks[0]).not.toHaveAttribute("aria-current", "page");
+
+      mockedSearchParams = new URLSearchParams();
+      rerender(<PortalHeader mode="admin" />);
+      expect(
+        screen.getAllByRole("link", { name: /Customer & Cacti/i })[0]
+      ).toHaveAttribute("aria-current", "page");
+
+      fireEvent.click(screen.getAllByRole("link", { name: /Laporan SLA/i })[0]);
+      expect(
+        screen.getAllByRole("link", { name: /Laporan SLA/i })[0]
+      ).toHaveAttribute("aria-current", "page");
+      expect(
+        screen.getAllByRole("link", { name: /Customer & Cacti/i })[0]
+      ).not.toHaveAttribute("aria-current", "page");
+    });
   });
 
   describe("Admin NOC Login Page (/admin/login)", () => {
@@ -295,6 +348,23 @@ describe("Task 14: V5 Layout Shell & Login Pages", () => {
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Email atau kata sandi Admin NOC salah.");
       expect(pushMock).not.toHaveBeenCalled();
+    });
+
+    it("uses noValidate and aria-pressed on admin login form", async () => {
+      const { container } = render(<AdminLoginPage />);
+      const form = container.querySelector("form");
+      expect(form).toHaveAttribute("novalidate");
+
+      const toggleBtn = screen.getByRole("button", { name: /Tampilkan/i });
+      expect(toggleBtn).toHaveAttribute("aria-pressed", "false");
+      fireEvent.click(toggleBtn);
+      expect(
+        screen.getByRole("button", { name: /Sembunyikan/i })
+      ).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.click(screen.getByRole("button", { name: /Masuk Admin NOC/i }));
+      const alert = await screen.findByRole("alert");
+      expect(alert).toHaveTextContent("Format email Admin NOC tidak valid.");
     });
   });
 });
