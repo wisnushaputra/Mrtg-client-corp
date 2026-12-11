@@ -1,0 +1,225 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum CircuitSource {
+  SYNCED
+  MANUAL_OVERRIDE
+}
+
+enum SessionRole {
+  CUSTOMER
+  ADMIN
+}
+
+enum TicketCategory {
+  LINK_DOWN
+  SLOW_CONNECTION
+  PACKET_LOSS
+  GRAPH_ISSUE
+  OTHER
+}
+
+enum TicketPriority {
+  NORMAL
+  URGENT
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+}
+
+enum ReplyAuthorRole {
+  ADMIN
+  CUSTOMER
+}
+
+enum ThresholdState {
+  UNKNOWN
+  UP
+  SUSPECT
+  DOWN
+}
+
+enum AlertType {
+  LINK_DOWN
+  HIGH_TRAFFIC
+}
+
+enum AlertStatus {
+  ACTIVE
+  RESOLVED
+}
+
+enum SlaEventType {
+  DOWNTIME
+  MAINTENANCE
+}
+
+model AdminUser {
+  id              String           @id @default(cuid())
+  email           String           @unique
+  name            String
+  passwordHash    String
+  isActive        Boolean          @default(true)
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  sessions        PortalSession[]
+  slaManualEvents SlaManualEvent[]
+}
+
+model CustomerProfile {
+  id              String            @id @default(cuid())
+  cactiUsername   String            @unique
+  companyName     String?
+  picName         String?
+  picPhone        String?
+  isActive        Boolean           @default(true)
+  lastSyncedAt    DateTime?
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  circuits        CustomerCircuit[]
+  sessions        PortalSession[]
+  tickets         Ticket[]
+  alerts          CircuitAlert[]
+  slaManualEvents SlaManualEvent[]
+}
+
+model CustomerCircuit {
+  id               String            @id @default(cuid())
+  customerId       String
+  customer         CustomerProfile   @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  cactiGraphId     Int
+  cactiRawTitle    String
+  displayAlias     String?
+  description      String?
+  source           CircuitSource     @default(SYNCED)
+  targetSlaPercent Float             @default(99.5)
+  isActive         Boolean           @default(true)
+  createdAt        DateTime          @default(now())
+  updatedAt        DateTime          @updatedAt
+  tickets          Ticket[]
+  threshold        CircuitThreshold?
+  alerts           CircuitAlert[]
+  slaManualEvents  SlaManualEvent[]
+
+  @@unique([customerId, cactiGraphId])
+  @@index([customerId])
+}
+
+model PortalSession {
+  id                   String           @id @default(cuid())
+  tokenHash            String           @unique
+  role                 SessionRole
+  customerId           String?
+  customer             CustomerProfile? @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  adminUserId          String?
+  adminUser            AdminUser?       @relation(fields: [adminUserId], references: [id], onDelete: Cascade)
+  encryptedCactiCookie String?
+  expiresAt            DateTime
+  createdAt            DateTime         @default(now())
+  lastSeenAt           DateTime         @default(now())
+
+  @@index([customerId])
+  @@index([adminUserId])
+  @@index([expiresAt])
+}
+
+model Ticket {
+  id          String           @id @default(cuid())
+  ticketCode  String           @unique
+  customerId  String
+  customer    CustomerProfile  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  circuitId   String?
+  circuit     CustomerCircuit? @relation(fields: [circuitId], references: [id], onDelete: SetNull)
+  category    TicketCategory
+  priority    TicketPriority   @default(NORMAL)
+  status      TicketStatus     @default(OPEN)
+  subject     String
+  description String
+  picContact  String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  resolvedAt  DateTime?
+  replies     TicketReply[]
+
+  @@index([customerId, status])
+  @@index([circuitId])
+}
+
+model TicketReply {
+  id         String          @id @default(cuid())
+  ticketId   String
+  ticket     Ticket          @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorRole ReplyAuthorRole
+  authorName String
+  message    String
+  createdAt  DateTime        @default(now())
+
+  @@index([ticketId])
+}
+
+model CircuitThreshold {
+  id              String          @id @default(cuid())
+  circuitId       String          @unique
+  circuit         CustomerCircuit @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  enabled         Boolean         @default(true)
+  minTrafficBps   BigInt          @default(0)
+  minDownSeconds  Int             @default(300)
+  maxTrafficBps   BigInt?
+  currentState    ThresholdState  @default(UNKNOWN)
+  downSince       DateTime?
+  lastSampleAt    DateTime?
+  lastInboundBps  BigInt?
+  lastOutboundBps BigInt?
+  lastCheckedAt   DateTime?
+  updatedAt       DateTime        @updatedAt
+}
+
+model CircuitAlert {
+  id                 String          @id @default(cuid())
+  circuitId          String
+  circuit            CustomerCircuit @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  customerId         String
+  customer           CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  alertType          AlertType
+  status             AlertStatus     @default(ACTIVE)
+  startedAt          DateTime
+  triggeredAt        DateTime        @default(now())
+  resolvedAt         DateTime?
+  message            String
+  excludedFromSla    Boolean         @default(false)
+  slaExclusionReason String?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  @@index([circuitId, status])
+  @@index([customerId, status])
+}
+
+model SlaManualEvent {
+  id               String          @id @default(cuid())
+  circuitId        String
+  circuit          CustomerCircuit @relation(fields: [circuitId], references: [id], onDelete: Cascade)
+  customerId       String
+  customer         CustomerProfile @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  eventType        SlaEventType
+  startedAt        DateTime
+  endedAt          DateTime
+  countsTowardSla  Boolean         @default(true)
+  reason           String
+  createdByAdminId String
+  createdByAdmin   AdminUser       @relation(fields: [createdByAdminId], references: [id], onDelete: Restrict)
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([circuitId, startedAt, endedAt])
+  @@index([customerId])
+}
