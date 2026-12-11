@@ -18,6 +18,8 @@ import {
   type AlertWithRelations,
   evaluateCircuitSamples,
   serializeAlertDto,
+  serializeThresholdDto,
+  type ThresholdDto,
 } from "./evaluator";
 
 const DEFAULT_XPORT_WINDOW_SECONDS = 1_800;
@@ -26,6 +28,32 @@ const DEFAULT_ALERT_LIMIT = 100;
 const idSchema = z.string().trim().min(1);
 const alertStatusSchema = z.enum(["ACTIVE", "RESOLVED"]);
 const limitSchema = z.number().int().min(1).max(500);
+
+export const updateCircuitThresholdSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    minTrafficBps: z.number().int().min(0).optional(),
+    minDownSeconds: z.number().int().min(60).max(86_400).optional(),
+    maxTrafficBps: z.number().int().min(0).nullable().optional(),
+  })
+  .superRefine((data, ctx) => {
+    if (
+      data.minTrafficBps !== undefined &&
+      data.maxTrafficBps !== undefined &&
+      data.maxTrafficBps !== null &&
+      data.maxTrafficBps <= data.minTrafficBps
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["maxTrafficBps"],
+        message: "maxTrafficBps harus lebih besar dari minTrafficBps.",
+      });
+    }
+  });
+
+export type UpdateCircuitThresholdInput = z.infer<
+  typeof updateCircuitThresholdSchema
+>;
 
 export interface RunMonitoringPassOptions {
   db?: PrismaClient;
@@ -413,4 +441,83 @@ export async function listAdminAlerts(
   })) as AlertWithRelations[];
 
   return rows.map(serializeAlertDto);
+}
+
+/**
+ * Updates or initializes a circuit's monitoring threshold config and returns a JSON-safe DTO.
+ */
+export async function updateCircuitThreshold(
+  circuitId: string,
+  input: UpdateCircuitThresholdInput,
+  options: { db?: PrismaClient } = {}
+): Promise<ThresholdDto> {
+  const validCircuitId = idSchema.safeParse(circuitId);
+  if (!validCircuitId.success) {
+    throw new Error("CIRCUIT_NOT_FOUND");
+  }
+
+  const parsed = updateCircuitThresholdSchema.parse(input);
+  const db = options.db ?? prisma;
+
+  const circuit = await db.customerCircuit.findUnique({
+    where: { id: validCircuitId.data },
+    include: { threshold: true },
+  });
+
+  if (!circuit) {
+    throw new Error("CIRCUIT_NOT_FOUND");
+  }
+
+  const effectiveMin =
+    parsed.minTrafficBps !== undefined
+      ? BigInt(parsed.minTrafficBps)
+      : (circuit.threshold?.minTrafficBps ?? BigInt(0));
+  const effectiveMax =
+    parsed.maxTrafficBps !== undefined
+      ? parsed.maxTrafficBps === null
+        ? null
+        : BigInt(parsed.maxTrafficBps)
+      : (circuit.threshold?.maxTrafficBps ?? null);
+
+  if (effectiveMax !== null && effectiveMax <= effectiveMin) {
+    throw new Error("INVALID_THRESHOLD_RANGE");
+  }
+
+  const threshold = await db.circuitThreshold.upsert({
+    where: { circuitId: validCircuitId.data },
+    create: {
+      circuitId: validCircuitId.data,
+      enabled: parsed.enabled ?? true,
+      minTrafficBps:
+        parsed.minTrafficBps !== undefined
+          ? BigInt(parsed.minTrafficBps)
+          : BigInt(0),
+      minDownSeconds: parsed.minDownSeconds ?? 300,
+      maxTrafficBps:
+        parsed.maxTrafficBps !== undefined
+          ? parsed.maxTrafficBps === null
+            ? null
+            : BigInt(parsed.maxTrafficBps)
+          : null,
+    },
+    update: {
+      ...(parsed.enabled !== undefined ? { enabled: parsed.enabled } : {}),
+      ...(parsed.minTrafficBps !== undefined
+        ? { minTrafficBps: BigInt(parsed.minTrafficBps) }
+        : {}),
+      ...(parsed.minDownSeconds !== undefined
+        ? { minDownSeconds: parsed.minDownSeconds }
+        : {}),
+      ...(parsed.maxTrafficBps !== undefined
+        ? {
+            maxTrafficBps:
+              parsed.maxTrafficBps === null
+                ? null
+                : BigInt(parsed.maxTrafficBps),
+          }
+        : {}),
+    },
+  });
+
+  return serializeThresholdDto(threshold);
 }
