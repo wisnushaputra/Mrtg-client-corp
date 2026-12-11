@@ -1,0 +1,393 @@
+import type {
+  AlertStatus,
+  CircuitThreshold,
+  CustomerCircuit,
+  CustomerProfile,
+  PrismaClient,
+} from "@prisma/client";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { createCactiClient } from "@/services/cacti/client";
+import type { CactiClient, CactiCsvResult } from "@/services/cacti/types";
+import {
+  notificationHooks,
+  notifySafely,
+} from "@/services/notifications/hooks";
+import {
+  type AlertDto,
+  type AlertWithRelations,
+  evaluateCircuitSamples,
+  serializeAlertDto,
+} from "./evaluator";
+
+const DEFAULT_XPORT_WINDOW_SECONDS = 1_800;
+const DEFAULT_ALERT_LIMIT = 100;
+
+const idSchema = z.string().trim().min(1);
+const alertStatusSchema = z.enum(["ACTIVE", "RESOLVED"]);
+const limitSchema = z.number().int().min(1).max(500);
+
+export interface RunMonitoringPassOptions {
+  db?: PrismaClient;
+  cactiClient?: CactiClient;
+  cookieHeader?: string;
+  serviceUsername?: string;
+  servicePassword?: string;
+  now?: Date;
+  windowSeconds?: number;
+}
+
+export interface RunMonitoringPassResult {
+  checked: number;
+  openedAlerts: number;
+  resolvedAlerts: number;
+  skippedReason?: string;
+}
+
+export interface ListCustomerAlertsOptions {
+  status?: AlertStatus;
+  limit?: number;
+  db?: PrismaClient;
+}
+
+export interface ListAdminAlertsOptions {
+  status?: AlertStatus;
+  customerId?: string;
+  limit?: number;
+  db?: PrismaClient;
+}
+
+type CircuitWithThresholdAndCustomer = CustomerCircuit & {
+  customer?: CustomerProfile | null;
+  threshold?: CircuitThreshold | null;
+};
+
+function resolveDisplayName(circuit: CustomerCircuit): string {
+  return circuit.displayAlias?.trim() || circuit.cactiRawTitle;
+}
+
+function resolveServiceCredentials(options: RunMonitoringPassOptions): {
+  username?: string;
+  password?: string;
+} {
+  const username =
+    options.serviceUsername?.trim() ||
+    process.env.CACTI_SERVICE_USERNAME?.trim() ||
+    undefined;
+  const password =
+    options.servicePassword ||
+    process.env.CACTI_SERVICE_PASSWORD ||
+    undefined;
+
+  return { username, password };
+}
+
+/**
+ * Polls Cacti graph_xport.php CSV once per enabled circuit, evaluates the >5-minute
+ * link-down threshold state machine, and opens/resolves CircuitAlert records safely.
+ */
+export async function runMonitoringPass(
+  options: RunMonitoringPassOptions = {}
+): Promise<RunMonitoringPassResult> {
+  const db = options.db ?? prisma;
+  const now = options.now ?? new Date();
+  const windowSeconds = options.windowSeconds ?? DEFAULT_XPORT_WINDOW_SECONDS;
+  const { username, password } = resolveServiceCredentials(options);
+
+  let activeCookie = options.cookieHeader?.trim() || undefined;
+  if (!activeCookie && (!username || !password)) {
+    return {
+      checked: 0,
+      openedAlerts: 0,
+      resolvedAlerts: 0,
+      skippedReason: "CACTI_SERVICE_NOT_CONFIGURED",
+    };
+  }
+
+  const allActiveCircuits = (await db.customerCircuit.findMany({
+    where: { isActive: true },
+    include: {
+      customer: true,
+      threshold: true,
+    },
+  })) as CircuitWithThresholdAndCustomer[];
+
+  const enabledCircuits = allActiveCircuits.filter(
+    (circuit) =>
+      circuit.isActive &&
+      circuit.customer?.isActive !== false &&
+      circuit.threshold !== null &&
+      circuit.threshold !== undefined &&
+      circuit.threshold.enabled
+  );
+
+  if (enabledCircuits.length === 0) {
+    return {
+      checked: 0,
+      openedAlerts: 0,
+      resolvedAlerts: 0,
+    };
+  }
+
+  const cactiClient = options.cactiClient ?? createCactiClient();
+
+  if (!activeCookie) {
+    const loginResult = await cactiClient.login(username!, password!);
+    if (loginResult.status !== "OK") {
+      return {
+        checked: 0,
+        openedAlerts: 0,
+        resolvedAlerts: 0,
+        skippedReason:
+          loginResult.status === "INVALID_CREDENTIALS"
+            ? "CACTI_SERVICE_LOGIN_FAILED"
+            : "CACTI_UNAVAILABLE",
+      };
+    }
+    activeCookie = loginResult.cookieHeader;
+  }
+
+  let checked = 0;
+  let openedAlerts = 0;
+  let resolvedAlerts = 0;
+  const nowSeconds = Math.floor(now.getTime() / 1000);
+
+  for (const circuit of enabledCircuits) {
+    const threshold = circuit.threshold!;
+    let csvResult: CactiCsvResult = await cactiClient.fetchGraphCsv(
+      activeCookie,
+      circuit.cactiGraphId,
+      windowSeconds,
+      { nowSeconds }
+    );
+
+    if (csvResult.status === "SESSION_EXPIRED") {
+      if (!username || !password) {
+        return {
+          checked,
+          openedAlerts,
+          resolvedAlerts,
+          skippedReason: "CACTI_SESSION_EXPIRED",
+        };
+      }
+
+      const relogin = await cactiClient.login(username, password);
+      if (relogin.status !== "OK") {
+        return {
+          checked,
+          openedAlerts,
+          resolvedAlerts,
+          skippedReason:
+            relogin.status === "INVALID_CREDENTIALS"
+              ? "CACTI_SERVICE_LOGIN_FAILED"
+              : "CACTI_SESSION_EXPIRED",
+        };
+      }
+
+      activeCookie = relogin.cookieHeader;
+      csvResult = await cactiClient.fetchGraphCsv(
+        activeCookie,
+        circuit.cactiGraphId,
+        windowSeconds,
+        { nowSeconds }
+      );
+    }
+
+    if (csvResult.status !== "OK") {
+      continue;
+    }
+
+    checked += 1;
+
+    const newSamples = threshold.lastSampleAt
+      ? csvResult.samples.filter(
+          (sample) =>
+            sample.timestamp.getTime() > threshold.lastSampleAt!.getTime()
+        )
+      : csvResult.samples;
+
+    if (newSamples.length === 0) {
+      await db.circuitThreshold.update({
+        where: { id: threshold.id },
+        data: { lastCheckedAt: now },
+      });
+      continue;
+    }
+
+    const activeAlert = await db.circuitAlert.findFirst({
+      where: {
+        circuitId: circuit.id,
+        alertType: "LINK_DOWN",
+        status: "ACTIVE",
+      },
+      orderBy: { startedAt: "desc" },
+    });
+
+    const evaluation = evaluateCircuitSamples({
+      currentState: threshold.currentState,
+      downSince: threshold.downSince,
+      minTrafficBps: threshold.minTrafficBps,
+      minDownSeconds: threshold.minDownSeconds,
+      samples: newSamples,
+      hasActiveAlert: Boolean(activeAlert),
+    });
+
+    await db.circuitThreshold.update({
+      where: { id: threshold.id },
+      data: {
+        currentState: evaluation.nextState,
+        downSince: evaluation.downSince,
+        lastSampleAt: evaluation.lastSampleAt,
+        lastInboundBps: evaluation.lastInboundBps,
+        lastOutboundBps: evaluation.lastOutboundBps,
+        lastCheckedAt: now,
+      },
+    });
+
+    const displayName = resolveDisplayName(circuit);
+
+    if (evaluation.action === "OPEN_LINK_DOWN" && !activeAlert) {
+      const startedAt = evaluation.alertStartedAt ?? evaluation.downSince ?? now;
+      const message = `Link ${displayName} terdeteksi down melebihi batas ${threshold.minDownSeconds} detik.`;
+      const createdAlert = await db.circuitAlert.create({
+        data: {
+          circuitId: circuit.id,
+          customerId: circuit.customerId,
+          alertType: "LINK_DOWN",
+          status: "ACTIVE",
+          startedAt,
+          triggeredAt: now,
+          message,
+        },
+      });
+      openedAlerts += 1;
+
+      await notifySafely(notificationHooks.onCircuitLinkDown, {
+        alertId: createdAlert.id,
+        circuitId: circuit.id,
+        customerId: circuit.customerId,
+        cactiGraphId: circuit.cactiGraphId,
+        displayName,
+        startedAt: createdAlert.startedAt,
+        triggeredAt: createdAlert.triggeredAt,
+        message: createdAlert.message,
+      });
+    } else if (evaluation.action === "RESOLVE_LINK_DOWN" && activeAlert) {
+      const resolvedAlert = await db.circuitAlert.update({
+        where: { id: activeAlert.id },
+        data: {
+          status: "RESOLVED",
+          resolvedAt: now,
+        },
+      });
+
+      await db.circuitAlert.updateMany({
+        where: {
+          circuitId: circuit.id,
+          alertType: "LINK_DOWN",
+          status: "ACTIVE",
+        },
+        data: {
+          status: "RESOLVED",
+          resolvedAt: now,
+        },
+      });
+
+      resolvedAlerts += 1;
+
+      await notifySafely(notificationHooks.onCircuitRecovered, {
+        alertId: resolvedAlert.id,
+        circuitId: circuit.id,
+        customerId: circuit.customerId,
+        cactiGraphId: circuit.cactiGraphId,
+        displayName,
+        startedAt: resolvedAlert.startedAt,
+        resolvedAt: now,
+        message: `Link ${displayName} telah pulih dan traffic kembali normal.`,
+      });
+    }
+  }
+
+  return {
+    checked,
+    openedAlerts,
+    resolvedAlerts,
+  };
+}
+
+/**
+ * Lists alerts belonging strictly to a given customer (anti-IDOR) with JSON-safe DTOs.
+ */
+export async function listCustomerAlerts(
+  customerId: string,
+  options: ListCustomerAlertsOptions = {}
+): Promise<AlertDto[]> {
+  const validCustomerId = idSchema.parse(customerId);
+  const validStatus =
+    options.status !== undefined
+      ? alertStatusSchema.parse(options.status)
+      : undefined;
+  const limit =
+    options.limit !== undefined
+      ? limitSchema.parse(options.limit)
+      : DEFAULT_ALERT_LIMIT;
+  const db = options.db ?? prisma;
+
+  const rows = (await db.circuitAlert.findMany({
+    where: {
+      customerId: validCustomerId,
+      ...(validStatus ? { status: validStatus } : {}),
+    },
+    include: {
+      circuit: {
+        include: {
+          threshold: true,
+        },
+      },
+    },
+    orderBy: [{ status: "asc" }, { startedAt: "desc" }],
+    take: limit,
+  })) as AlertWithRelations[];
+
+  return rows.map(serializeAlertDto);
+}
+
+/**
+ * Lists all circuit alerts for Admin NOC with customer and circuit summaries in JSON-safe DTOs.
+ */
+export async function listAdminAlerts(
+  options: ListAdminAlertsOptions = {}
+): Promise<AlertDto[]> {
+  const validStatus =
+    options.status !== undefined
+      ? alertStatusSchema.parse(options.status)
+      : undefined;
+  const validCustomerId =
+    options.customerId !== undefined
+      ? idSchema.parse(options.customerId)
+      : undefined;
+  const limit =
+    options.limit !== undefined
+      ? limitSchema.parse(options.limit)
+      : DEFAULT_ALERT_LIMIT;
+  const db = options.db ?? prisma;
+
+  const rows = (await db.circuitAlert.findMany({
+    where: {
+      ...(validStatus ? { status: validStatus } : {}),
+      ...(validCustomerId ? { customerId: validCustomerId } : {}),
+    },
+    include: {
+      circuit: {
+        include: {
+          threshold: true,
+        },
+      },
+      customer: true,
+    },
+    orderBy: [{ status: "asc" }, { startedAt: "desc" }],
+    take: limit,
+  })) as AlertWithRelations[];
+
+  return rows.map(serializeAlertDto);
+}
