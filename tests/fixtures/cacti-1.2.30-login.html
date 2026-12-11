@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Login to Cacti</title>
+</head>
+<body class="loginBody">
+  <div class="cactiLogin">
+    <form id="login" name="login" method="post" action="index.php">
+      <input type="hidden" name="action" value="login" />
+      <input type="hidden" name="__csrf_magic" value="sid:cacti1234567890abcdef,1765425000" />
+      <label for="login_username">User Name</label>
+      <input type="text" id="login_username" name="login_username" value="" />
+      <label for="login_password">Password</label>
+      <input type="password" id="login_password" name="login_password" />
+      <button type="submit">Login</button>
+    </form>
+  </div>
+  <script type="text/javascript">
+    var csrfMagicToken = 'sid:cacti1234567890abcdef,1765425000';
+  </script>
+</body>
+</html>

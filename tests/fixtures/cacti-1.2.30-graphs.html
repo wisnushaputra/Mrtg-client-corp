@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Console -> Graphs</title>
+</head>
+<body>
+  <div id="main">
+    <div class="graphWrapper" id="wrapper_101">
+      <div class="graphHeader">
+        <a class="hyperLink" href="graph.php?action=view&amp;local_graph_id=101&amp;rra_id=0">
+          <img class="graphimage" id="graph_101" src="graph_image.php?local_graph_id=101&amp;rra_id=0&amp;graph_width=500" alt="  PT Nusantara Jaya - Metro-E 100Mbps  " />
+        </a>
+        <a href="graph.php?action=zoom&amp;local_graph_id=101">Zoom</a>
+        <a href="graph_xport.php?local_graph_id=101">CSV Export</a>
+      </div>
+    </div>
+    <div class="graphWrapper" id="wrapper_102">
+      <a href="/cacti/graph.php?action=view&amp;local_graph_id=102&amp;rra_id=0">
+          PT Bandung Barat - Dedicated 50Mbps
+      </a>
+      <img class="graphimage" id="graph_102" src="/cacti/graph_image.php?local_graph_id=102&amp;graph_width=500" alt="PT Bandung Barat - Dedicated 50Mbps" />
+    </div>
+    <div class="graphWrapper" id="wrapper_103">
+      <img class="graphimage" id="graph_103" src="graph_image.php?local_graph_id=103&amp;rra_id=1" alt="  Core-BDO - Peering IX  " />
+    </div>
+  </div>
+</body>
+</html>
