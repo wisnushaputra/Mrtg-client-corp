@@ -16,8 +16,8 @@ function deriveAes256Key(keyHexOrSecret: string): Buffer {
   if (HEX_64_REGEX.test(trimmed)) {
     return Buffer.from(trimmed, "hex");
   }
-  if (Buffer.byteLength(keyHexOrSecret, "utf8") >= 32) {
-    return createHash("sha256").update(keyHexOrSecret, "utf8").digest();
+  if (Buffer.byteLength(trimmed, "utf8") >= 32) {
+    return createHash("sha256").update(trimmed, "utf8").digest();
   }
   throw new Error(
     "Encryption key must be a 64-char hex string or at least 32 UTF-8 bytes"

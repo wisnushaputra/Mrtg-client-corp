@@ -11,13 +11,13 @@ export const SESSION_COOKIE_NAME = "passnet_session";
 const createCustomerSessionSchema = z.object({
   customerId: z.string().trim().min(1),
   cactiCookie: z.string().min(1),
-  ttlHours: z.number().positive().optional(),
+  ttlHours: z.number().finite().positive().optional(),
   encryptionKey: z.string().min(1).optional(),
 });
 
 const createAdminSessionSchema = z.object({
   adminUserId: z.string().trim().min(1),
-  ttlHours: z.number().positive().optional(),
+  ttlHours: z.number().finite().positive().optional(),
 });
 
 export interface CustomerSessionSummary {
@@ -226,10 +226,11 @@ export async function getSessionFromToken(
       return null;
     }
 
+    const encryptionKey =
+      options?.encryptionKey ?? getEnv().SESSION_ENCRYPTION_KEY;
+
     let cactiCookie: string;
     try {
-      const encryptionKey =
-        options?.encryptionKey ?? getEnv().SESSION_ENCRYPTION_KEY;
       cactiCookie = decryptSecret(record.encryptedCactiCookie, encryptionKey);
     } catch {
       await deleteSessionSafely(db, record.id);
@@ -317,19 +318,18 @@ async function resolveCookieToken(
   return cookieStore.get(SESSION_COOKIE_NAME)?.value;
 }
 
-/**
- * Reads the Next.js 15 async `passnet_session` cookie and requires a CUSTOMER session.
- */
-export async function requireCustomerSession(
-  options?: SessionLookupOptions
-): Promise<SessionGuardResult<CustomerPortalSession>> {
+async function requireRoleSession<TSession extends ResolvedPortalSession>(
+  role: TSession["role"],
+  options: SessionLookupOptions | undefined,
+  messages: { missingToken: string; forbidden: string }
+): Promise<SessionGuardResult<TSession>> {
   const rawToken = await resolveCookieToken(options);
   if (!rawToken) {
     return {
       ok: false,
       status: 401,
       code: "UNAUTHORIZED",
-      message: "Silakan masuk terlebih dahulu.",
+      message: messages.missingToken,
     };
   }
 
@@ -346,16 +346,28 @@ export async function requireCustomerSession(
     };
   }
 
-  if (session.role !== "CUSTOMER") {
+  if (session.role !== role) {
     return {
       ok: false,
       status: 403,
       code: "FORBIDDEN",
-      message: "Akses ditolak. Khusus akun pelanggan.",
+      message: messages.forbidden,
     };
   }
 
-  return { ok: true, session };
+  return { ok: true, session: session as TSession };
+}
+
+/**
+ * Reads the Next.js 15 async `passnet_session` cookie and requires a CUSTOMER session.
+ */
+export async function requireCustomerSession(
+  options?: SessionLookupOptions
+): Promise<SessionGuardResult<CustomerPortalSession>> {
+  return requireRoleSession<CustomerPortalSession>("CUSTOMER", options, {
+    missingToken: "Silakan masuk terlebih dahulu.",
+    forbidden: "Akses ditolak. Khusus akun pelanggan.",
+  });
 }
 
 /**
@@ -364,37 +376,8 @@ export async function requireCustomerSession(
 export async function requireAdminSession(
   options?: SessionLookupOptions
 ): Promise<SessionGuardResult<AdminPortalSession>> {
-  const rawToken = await resolveCookieToken(options);
-  if (!rawToken) {
-    return {
-      ok: false,
-      status: 401,
-      code: "UNAUTHORIZED",
-      message: "Silakan masuk sebagai Admin NOC.",
-    };
-  }
-
-  const session = await getSessionFromToken(rawToken, {
-    db: options?.db,
-    encryptionKey: options?.encryptionKey,
+  return requireRoleSession<AdminPortalSession>("ADMIN", options, {
+    missingToken: "Silakan masuk sebagai Admin NOC.",
+    forbidden: "Akses ditolak. Hanya Admin NOC yang diizinkan.",
   });
-  if (!session) {
-    return {
-      ok: false,
-      status: 401,
-      code: "UNAUTHORIZED",
-      message: "Sesi tidak valid atau telah kedaluwarsa.",
-    };
-  }
-
-  if (session.role !== "ADMIN") {
-    return {
-      ok: false,
-      status: 403,
-      code: "FORBIDDEN",
-      message: "Akses ditolak. Hanya Admin NOC yang diizinkan.",
-    };
-  }
-
-  return { ok: true, session };
 }

@@ -145,6 +145,7 @@ describe("Security Primitives & Portal Session Service", () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.unstubAllEnvs();
   });
 
   describe("AES-256-GCM crypto", () => {
@@ -320,6 +321,28 @@ describe("Security Primitives & Portal Session Service", () => {
         where: { id: created.session.id },
       });
       expect(db._rows.has(created.session.id)).toBe(false);
+    });
+
+    it("surfaces missing/invalid SESSION_ENCRYPTION_KEY config error without deleting valid PortalSession rows", async () => {
+      const db = createInMemorySessionDb();
+      const created = await createCustomerSession({
+        customerId: "cust_env_err",
+        cactiCookie: "Cacti=keep-me",
+        ttlHours: 8,
+        db: db as never,
+        encryptionKey: HEX_KEY_64,
+      });
+
+      vi.stubEnv("DATABASE_URL", "postgresql://u:p@localhost:5432/db");
+      vi.stubEnv("CACTI_BASE_URL", "http://10.10.10.20/cacti");
+      vi.stubEnv("SESSION_ENCRYPTION_KEY", "too-short");
+
+      await expect(
+        getSessionFromToken(created.rawToken, { db: db as never })
+      ).rejects.toThrow();
+
+      expect(db._deleteSpy).not.toHaveBeenCalled();
+      expect(db._rows.has(created.session.id)).toBe(true);
     });
 
     it("deletes expired or inactive sessions and supports idempotent revokeSessionById", async () => {
